@@ -27,6 +27,7 @@ const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
 const LIST_FILE: &str = "campaigns.json";
 const ETAG_FILE: &str = "campaigns.etag";
+const NET_PAUSE: i64 = 10;
 pub const LIST_PAUSE: i64 = 5 * 60;
 const LONGEST_WAIT: u32 = 3600;
 const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
@@ -211,7 +212,7 @@ impl List {
         let wait = self.next - now;
         if !(1..=i64::from(LONGEST_WAIT)).contains(&wait) {
             let (done, pause) = match self.ask(http).await {
-                Err(Error::Net(text)) => return Err(Error::Net(text)),
+                Err(Error::Net(text)) => (Err(Error::Net(text)), NET_PAUSE),
                 Err(Error::Wait(seconds)) => (Err(Error::Wait(seconds)), i64::from(seconds)),
                 done => (done, LIST_PAUSE),
             };

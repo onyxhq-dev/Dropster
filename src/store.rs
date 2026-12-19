@@ -26,6 +26,7 @@ pub enum Mode {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub login: Option<String>,
     pub mode: Mode,
     pub games: Vec<String>,
     pub paused: bool,

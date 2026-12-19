@@ -35,7 +35,7 @@ async fn run(port: u16) -> Result<()> {
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Drop Miner {} is on port {port}", env!("CARGO_PKG_VERSION"));
     if mines {
-        crew.start().await?;
+        crew.start()?;
     } else {
         println!("PASSWORD is not set, so nothing is mined and the page stays closed");
     }

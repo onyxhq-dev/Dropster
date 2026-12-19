@@ -226,7 +226,7 @@ async fn command(State(app): Shared, Part(seat): Part<u32>, Json(command): Json<
 }
 
 async fn add(State(app): Shared) -> Response {
-    match app.web.crew.add().await {
+    match app.web.crew.add() {
         Ok(seat) => seat.to_string().into_response(),
         Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
     }
