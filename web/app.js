@@ -228,7 +228,7 @@ function hero() {
         $('channels').querySelector('.go button')?.focus();
         $('channels').scrollIntoView({ block: 'nearest' });
       }),
-      button('Refresh', () => tell({ do: 'refresh' }), 'act low')),
+      button('Refresh', () => tell({ do: 'refresh' }), 'act low phone')),
   ];
 }
 
@@ -268,13 +268,28 @@ function track(c) {
   return h('ol', { class: 'track', css: { 'grid-template-columns': columns.join(' ') } }, stops);
 }
 
-function held() {
-  return [...new Set(S.held.map(d => d.game))].map(game => {
+function notices() {
+  const rows = [...new Set(S.held.map(d => d.game))].map(game => {
     const drops = S.held.filter(d => d.game === game);
-    return h('p', { class: 'strip' },
-      h('span', {}, `Ready to claim: ${drops.map(d => d.name).join(', ')}. Link your ${game} account `, timed('within', drops[0].until), ` to get ${drops.length > 1 ? 'them' : 'it'}.`),
-      link('Link account', drops[0].link_url, 'small'));
+    return h('li', {}, picture(drops[0].image, 'pic'), h('div', {}, h('h3', {}, game),
+      h('p', {}, `${new Intl.ListFormat('en-GB').format(drops.map(d => d.name))} ${drops.length > 1 ? 'are' : 'is'} ready to claim. Link your account `,
+        timed('within', Math.min(...drops.map(d => d.until))), ` to get ${drops.length > 1 ? 'them' : 'it'}.`),
+      link('Link account', drops[0].link_url, 'small')));
   });
+  return [h('h2', {}, 'Notifications'), rows.length ? h('ul', {}, rows)
+    : h('p', { class: 'empty' }, 'Nothing needs you right now. Finished drops that wait for a linked account show up here.')];
+}
+
+const noticeId = d => `${d.game}|${d.name}|${d.until}`;
+let seen = JSON.parse(localStorage.getItem('seen') ?? '[]');
+function bell() {
+  if ($('notices').matches(':popover-open') && S.held.some(d => !seen.includes(noticeId(d)))) {
+    seen = [...new Set([...seen, ...S.held.map(noticeId)])].slice(-200);
+    localStorage.setItem('seen', JSON.stringify(seen));
+  }
+  const fresh = S.held.filter(d => !seen.includes(noticeId(d))).length;
+  $('count').textContent = fresh;
+  $('count').hidden = !fresh;
 }
 
 function tracks() {
@@ -516,7 +531,8 @@ function options() {
 function foot() {
   const state = !S.account ? 'Not signed in' : S.paused ? 'Paused' : S.problem ? 'Has a problem' : 'Connected';
   return [
-    S.account && h('p', {}, 'Next refresh ', timed('in', S.next)),
+    S.account && h('button', { type: 'button', class: 'again', title: 'Refresh', data: { key: 'again' }, onclick: () => tell({ do: 'refresh' }) },
+      icon('refresh'), h('b', {}, 'Refresh'), h('small', {}, 'Next ', timed('in', S.next))),
     h('a', { class: 'me', href: '#settings', title: state }, h('u', {}, (S.account?.login ?? '?')[0]), h('b', {}, S.account?.login ?? 'Twitch'),
       h('small', { class: state !== 'Connected' && 'off' }, state)),
   ];
@@ -531,19 +547,19 @@ function render() {
   if (!S) return;
   const at = page();
   for (const name of PAGES) $('page-' + name).hidden = name !== at;
-  $('held').hidden = at !== 'mining';
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   const color = Number((currentCampaign() ?? campaign(S.queue[0]))?.game_id.slice(-6) ?? 5) || 5;
   document.body.style.setProperty('--k', COLORS[color % COLORS.length]);
+  draw('notices', S.held, notices);
+  bell();
   draw('foot', [S.account, S.paused, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
     draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
-    draw('held', S.held, held);
     draw('channels', [S.channels, channel, allChannels], channels);
     draw('log', S.activity.slice(0, 3), () => S.activity.slice(0, 3).map(logLine));
     draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
@@ -664,6 +680,7 @@ $('shelf').addEventListener('wheel', e => {
   rest = setTimeout(() => (goal = null), 400);
   row.scrollTo({ left: to, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }, { passive: false });
+$('notices').addEventListener('toggle', bell);
 $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);
 setInterval(tick, 1000);

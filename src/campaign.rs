@@ -399,6 +399,10 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
 }
 
 impl TimedDrop {
+    pub fn image(&self) -> &str {
+        self.rewards.first().map_or("", |r| r.image.as_str())
+    }
+
     pub fn free(&self) -> bool {
         !self.rewards.is_empty() && self.rewards.iter().all(|r| r.badge)
     }
@@ -446,6 +450,7 @@ pub struct Claim {
     pub drop_id: String,
     pub name: String,
     pub game: String,
+    pub image: String,
     pub ends_at: i64,
     pub until: i64,
     pub held: bool,
@@ -462,6 +467,7 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
                 drop_id: d.id.clone(),
                 name: d.name.clone(),
                 game: c.game.name.clone(),
+                image: d.image().to_owned(),
                 ends_at: c.ends_at,
                 until: c.ends_at + CLAIM_TIME,
                 held: c.linked == Some(false) && !d.free(),

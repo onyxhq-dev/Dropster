@@ -16,6 +16,8 @@
   <symbol id="i-campaigns" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7S10.800 3 8.400 3a2 2 0 0 0 0 4zM12 7s1.200-4 3.600-4a2 2 0 0 1 0 4z"/></symbol>
   <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.600"/><circle cx="8" cy="17" r="2.600"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 2h-15zM10 21h4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.400M20 4.500v4.900h-4.900"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.500l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.500l6 6 6-6"/></symbol>
   <symbol id="i-remove" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
@@ -26,17 +28,17 @@
 <div id="app" class="app" hidden>
   <aside class="bar">
     <p class="brand"><i></i><span>Drop Miner</span></p>
-    <nav aria-label="Pages">
+    <nav aria-label="Drop Miner">
       <a href="#mining"><svg><use href="#i-mining"/></svg><span>Mining</span></a>
       <a href="#campaigns"><svg><use href="#i-campaigns"/></svg><span>Campaigns</span></a>
       <a href="#activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
       <a href="#settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
+      <button id="bell" type="button" popovertarget="notices"><svg><use href="#i-bell"/></svg><span>Notifications</span><b id="count" class="num" hidden></b></button>
     </nav>
     <div class="foot" id="foot"></div>
   </aside>
   <main>
     <p id="offline" class="strip" role="alert" hidden>No connection to Drop Miner. Trying again.</p>
-    <div id="held"></div>
     <section id="page-mining" class="mining">
       <div id="hero" class="hero"></div>
       <div id="side" class="side">
@@ -71,6 +73,7 @@
     </section>
   </main>
 </div>
+<section id="notices" class="notices" popover aria-label="Notifications"></section>
 <p id="toast" class="toast" role="status"></p>
 </body>
 </html>

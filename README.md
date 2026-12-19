@@ -42,7 +42,7 @@ Under Settings you choose what is mined:
 - Ending soonest: every linked game, the campaign that ends first goes first. This is the mode after the install.
 - Priority list only: only the games you pick, in your order.
 
-Linked means the game account is connected to Twitch. Badges and emotes need no linked account and are mined too. A finished drop of a game that is not linked cannot be claimed, the page shows it with a link until it runs out.
+Linked means the game account is connected to Twitch. Badges and emotes need no linked account and are mined too. A finished drop of a game that is not linked cannot be claimed, it waits under Notifications with a link until it runs out.
 
 ## Good to know
 

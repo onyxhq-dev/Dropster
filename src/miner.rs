@@ -706,7 +706,7 @@ impl Miner {
                 Err(_) => {}
             }
         }
-        if turn % COUNTER_EVERY == 0 {
+        if turn % COUNTER_EVERY == 0 || self.runs_out(now) {
             match twitch.progress().await {
                 Ok(progress) => self.count(now, &progress),
                 Err(Error::Login) => return Err(Error::Login),
@@ -743,6 +743,12 @@ impl Miner {
         let shown = self.campaign(&self.current.as_ref()?.shown)?;
         let claiming = |d: &&TimedDrop| !d.claimed && self.claim_fails == 0 && self.wanted.as_ref() == Some(&d.id);
         shown.drops.iter().find(claiming).or_else(|| shown.next(now))
+    }
+
+    fn runs_out(&self, now: i64) -> bool {
+        let left = |d: &TimedDrop| i64::from(d.required.saturating_sub(d.minutes)) * 60;
+        let drop = self.target(now).map(left).filter(|left| *left > 0);
+        drop.zip(self.current.as_ref()).is_some_and(|(left, c)| now - c.reached.at >= left)
     }
 
     fn align(&mut self, now: i64) {
@@ -962,7 +968,7 @@ impl Miner {
             .iter()
             .map(|d| {
                 json!({
-                    "id": d.id, "name": d.name, "image": d.rewards.first().map_or("", |r| r.image.as_str()),
+                    "id": d.id, "name": d.name, "image": d.image(),
                     "required": d.required, "minutes": d.minutes, "need": c.need(d), "claimed": d.claimed,
                     "after": d.after, "sub": d.needs_sub, "starts": d.starts_at, "ends": d.ends_at,
                 })
@@ -1032,7 +1038,7 @@ impl Miner {
             "channels": channels,
             "games": self.store.settings.games,
             "mode": self.store.settings.mode,
-            "held": self.held.iter().map(|h| json!({"name": h.name, "game": h.game, "until": h.until, "link_url": h.link_url})).collect::<Vec<_>>(),
+            "held": self.held.iter().map(|h| json!({"name": h.name, "game": h.game, "image": h.image, "until": h.until, "link_url": h.link_url})).collect::<Vec<_>>(),
             "linked_at": self.linked_at,
             "activity": self.store.activity,
             "next": self.lists.due,
@@ -1812,6 +1818,7 @@ mod tests {
         assert_eq!((held[0]["name"].as_str(), held[0]["game"].as_str()), (Some("Drop t1"), Some("Tarkov")));
         assert_eq!(held[0]["link_url"], "https://example.com/link");
         assert_eq!(held[0]["until"], START + 72 * HOUR);
+        assert!(held[0]["image"].as_str().unwrap().starts_with("https://"));
         assert_eq!((t.noted("Claimed"), t.world(|w| w.asked("ClaimDropRewards"))), (0, 0));
         assert!(Store::open(&t.dir).unwrap().settings.claimed.is_empty());
         t.world(|w| w.campaigns[1].linked = true);
@@ -1857,6 +1864,17 @@ mod tests {
             let next = seen[first as usize / 10].1;
             assert!(if chained { next > 29 * MINUTE } else { (11 * MINUTE..=15 * MINUTE).contains(&next) }, "{next}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_drop_is_claimed_as_soon_as_the_countdown_runs_out() {
+        let mut world = two_games();
+        world.campaigns[0].drops = vec![("r1".into(), 15)];
+        world.batch = 70;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(16 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("r1")));
+        assert!(t.world(|w| w.asked("gql Progress")) <= 18);
     }
 
     #[tokio::test]
