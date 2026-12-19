@@ -1,5 +1,3 @@
-//! Campaigns: reading the public list and the account's inventory, and deciding what can be earned.
-
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -26,7 +24,6 @@ pub struct Channel {
 pub struct Reward {
     pub id: String,
     pub name: String,
-    /// Badges and emotes live on Twitch itself and need no linked game account.
     pub badge: bool,
     pub image: String,
 }
@@ -40,7 +37,6 @@ pub struct TimedDrop {
     pub required: u32,
     pub minutes: u32,
     pub needs_sub: bool,
-    /// Drops that have to be claimed before this one starts.
     pub after: Vec<String>,
     pub rewards: Vec<Reward>,
     pub claimed: bool,
@@ -56,7 +52,6 @@ pub struct Campaign {
     pub ends_at: i64,
     pub linked: Option<bool>,
     pub link_url: Option<String>,
-    /// Logins, empty means any channel.
     pub allowed: Vec<String>,
     pub live: Vec<Channel>,
     pub drops: Vec<TimedDrop>,
@@ -71,15 +66,12 @@ pub struct Award {
 #[derive(Debug, Clone, Default)]
 pub struct Inventory {
     pub campaigns: Vec<Campaign>,
-    /// By reward id: every reward the account ever got, with the last time.
     pub awards: HashMap<String, Award>,
 }
 
 pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
-
-// What the two sources send. Both use Twitch's names; only the inventory has `self`.
 
 #[derive(Deserialize)]
 struct RawList<'a> {
@@ -279,7 +271,6 @@ impl RawDrop {
     }
 }
 
-/// Reads the public campaign list. A campaign that cannot be read is left out, the others stay.
 pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let list: RawList = serde_json::from_slice(body).map_err(|_| Error::Data("campaign list"))?;
     Ok(list
@@ -294,7 +285,6 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
         .collect())
 }
 
-/// Reads `data.currentUser.inventory`.
 pub fn parse_inventory(data: &Value) -> Result<Inventory> {
     if !data.is_object() {
         return Err(Error::Data("inventory"));
@@ -315,7 +305,6 @@ pub fn parse_inventory(data: &Value) -> Result<Inventory> {
     })
 }
 
-/// The public list with everything the inventory knows about this account.
 pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory) -> Vec<Campaign> {
     let mut uses: HashMap<String, u32> = HashMap::new();
     for reward in list.iter().flat_map(|c| &c.drops).flat_map(|d| &d.rewards) {
@@ -333,7 +322,6 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory) -> Vec<Campaign> {
             }
             None => {
                 for drop in &mut campaign.drops {
-                    // A reward id that several drops hand out does not say which one was earned.
                     drop.claimed = !drop.rewards.is_empty()
                         && drop.rewards.iter().all(|r| {
                             uses[&r.id] == 1
@@ -370,7 +358,6 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory) -> Vec<Campaign> {
 }
 
 impl Campaign {
-    /// Minutes still to watch for this drop, with the drops that have to come first.
     pub fn need(&self, drop: &TimedDrop) -> u32 {
         self.chain(drop, self.drops.len())
     }
@@ -380,7 +367,6 @@ impl Campaign {
         drop.required.saturating_sub(drop.minutes) + before.map(|d| self.chain(d, depth - 1)).max().unwrap_or(0)
     }
 
-    /// The drop that can be earned soonest, if there is one.
     pub fn next(&self, now: i64) -> Option<&TimedDrop> {
         self.drops.iter().filter(|d| self.earnable(d, now)).min_by_key(|d| self.need(d))
     }
@@ -454,7 +440,7 @@ pub(crate) mod tests {
     fn reads_the_list() {
         let l = parse_list(LIST).unwrap();
         assert_eq!(l.len(), 9);
-        assert!(named(&l, "DbD: Terrifier").allowed.is_empty()); // its allow list is switched off
+        assert!(named(&l, "DbD: Terrifier").allowed.is_empty());
         assert_eq!(named(&l, "MCS Madden Bowl Tiebreaks").allowed, ["henry_773", "dez805", "cobo760", "jmhtv_"]);
         assert_eq!(named(&l, "Holidays in Atreia").drops.len(), 7);
     }
@@ -474,8 +460,8 @@ pub(crate) mod tests {
             [(60, true), (75, false), (75, false)]
         );
         let r: Vec<bool> = named(&a, "Drop Rush: Season 25").drops.iter().map(|d| d.claimed).collect();
-        assert_eq!(r, [true, false, false, false]); // the second award is older than the campaign
-        assert!(named(&a, "DrDynastic 12/18/26").drops.iter().all(|d| !d.claimed)); // shared id proves nothing
+        assert_eq!(r, [true, false, false, false]);
+        assert!(named(&a, "DrDynastic 12/18/26").drops.iter().all(|d| !d.claimed));
     }
     #[test]
     fn link_state_carries_over_to_the_same_game() {
@@ -496,7 +482,7 @@ pub(crate) mod tests {
                 "Affiliate12/18/26"
             ]
         );
-        assert!(named(&a, "DrDynastic 12/18/26").next(at("2026-12-19T13:50:00Z")).is_none()); // 10 minutes left, needs 15
+        assert!(named(&a, "DrDynastic 12/18/26").next(at("2026-12-19T13:50:00Z")).is_none());
     }
     #[test]
     fn a_chained_drop_needs_the_time_of_the_ones_before_it() {

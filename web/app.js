@@ -1,16 +1,15 @@
 'use strict';
-// The page only shows what the miner sends. Text always goes in as text, never as HTML.
 
 const $ = id => document.getElementById(id);
 const COLORS = ['#ff5c57', '#ff9440', '#ffc83d', '#8fe36b', '#3ddc97', '#40c8ff', '#7aa2ff', '#b78cff', '#ff6fb5'];
 const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
 
-let S = null; // what the miner sent last
-let build = null; // which version of the page this is
-let skew = 0; // the miner's clock minus ours, in seconds
-let lostAt = null; // when the connection was lost, the countdown stands still meanwhile
+let S = null;
+let build = null;
+let skew = 0;
+let lostAt = null;
 let allChannels = false;
-let found = {}; // what the files of the original contain
+let found = {};
 
 const now = () => lostAt ?? Date.now() / 1000 + skew;
 
@@ -47,7 +46,6 @@ function picture(address, className, lazy) {
 }
 const cover = (address, width) => (address ?? '').replace(/-\d+x\d+(?=\.\w+$)/, `-${width}x${(width * 4) / 3}`);
 
-// Only touches the page when the data changed, and keeps the keyboard where it was.
 const drawn = new Map();
 function draw(id, data, make) {
   const box = $(id);
@@ -59,8 +57,6 @@ function draw(id, data, make) {
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
-
-/* ---- Time ---- */
 
 const two = n => String(n).padStart(2, '0');
 function clock(seconds) {
@@ -81,7 +77,6 @@ function day(at) {
   return ['Today', 'Yesterday'][i] ?? new Date(at * 1000).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
-// Texts that change by themselves carry what they show, `tick` writes them every second.
 const timed = (kind, value = '') => h('span', { data: { t: `${kind}:${value}` } }, timedText(kind, value));
 function timedText(kind, value) {
   const left = value - now();
@@ -93,12 +88,9 @@ function timedText(kind, value) {
   return watching();
 }
 
-/* ---- What is being earned ---- */
-
 const campaign = id => S.campaigns.find(c => c.id === id);
 const currentCampaign = () => S.current && campaign(S.current.campaign);
 const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);
-// Never more than one minute ahead of the last number Twitch confirmed.
 const ahead = () => (S.current?.confirmed ? Math.min(60, Math.max(0, now() - S.current.confirmed)) : 0);
 const secondsLeft = drop => (drop ? Math.max(0, drop.need * 60 - ahead()) : 0);
 const waiting = () => now() - (S.current.confirmed ?? S.current.since) > 180;
@@ -129,8 +121,6 @@ function share(c, drop, from) {
   if (drop.required <= from) return minutes >= drop.required ? 100 : 0;
   return Math.min(100, Math.max(0, ((minutes - from) / (drop.required - from)) * 100));
 }
-
-/* ---- Talking to the miner ---- */
 
 let toastTimer;
 function toast(text) {
@@ -165,8 +155,6 @@ const button = (text, act, className = 'act', key = text) =>
 const link = (text, address, className = 'act') =>
   /^https:\/\//.test(address ?? '') && h('a', { class: className, href: address, target: '_blank', rel: 'noreferrer' }, text);
 const saveGames = games => tell({ do: 'games', games });
-
-/* ---- Mining ---- */
 
 const artwork = () => (S.account && !S.paused && S.games.length && (currentCampaign() ?? campaign(S.queue[0]))?.cover) || '';
 
@@ -287,10 +275,8 @@ function shelf() {
     : h('p', { class: 'empty' }, 'Nothing else to earn for your games right now. ', h('a', { class: 'small', href: '#campaigns' }, 'Add games'))];
 }
 
-/* ---- Campaigns ---- */
-
 let catalog = null;
-let catalogAt = 0; // counts up with every new list
+let catalogAt = 0;
 let catalogFor;
 
 async function loadCatalog() {
@@ -384,8 +370,6 @@ function catalogRows() {
     }))));
 }
 
-/* ---- Activity and settings ---- */
-
 function events() {
   if (!S.activity.length) return h('li', { class: 'empty' }, 'Nothing has happened yet.');
   let last;
@@ -406,7 +390,7 @@ async function readFiles(files) {
     }
     const bytes = await file.arrayBuffer();
     let json = null;
-    try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* an older cookies.jar */ }
+    try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
     if (Array.isArray(json?.priority)) {
       found.games = json.priority.filter(g => typeof g === 'string');
       found.others = (json.priority_mode?.data ?? json.priority_mode ?? 0) !== 0;
@@ -466,8 +450,6 @@ function foot() {
   ];
 }
 
-/* ---- Putting it on the page ---- */
-
 function page() {
   const name = location.hash.slice(1);
   return PAGES.includes(name) ? name : 'mining';
@@ -484,7 +466,6 @@ function render() {
   const color = Number((currentCampaign() ?? campaign(S.queue[0]))?.game_id.slice(-6) ?? 5) || 5;
   document.body.style.setProperty('--k', COLORS[color % COLORS.length]);
   draw('foot', [S.account, S.paused, S.problem, S.next], foot);
-  // Minutes are left out here, `tick` moves them without drawing anything again.
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
@@ -522,8 +503,6 @@ function tick() {
   const level = currentDrop() ? share(currentCampaign(), currentDrop(), 0) : 0;
   document.querySelector('.bar .brand i').style.setProperty('--lv', level.toFixed(1) + '%');
 }
-
-/* ---- Opening ---- */
 
 function gate(passwordSet) {
   $('app').hidden = true;
@@ -567,7 +546,7 @@ async function start() {
     setTimeout(start, 3000);
     return;
   }
-  if (build && build !== hello.build) return location.reload(); // the program was updated
+  if (build && build !== hello.build) return location.reload();
   build = hello.build;
   skew = hello.now - Date.now() / 1000;
   if (!hello.signed_in) return gate(hello.password_set);

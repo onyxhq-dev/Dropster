@@ -2,7 +2,6 @@ use std::fmt;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Everything that can go wrong, safe to print: no text ever holds an address or a token.
 #[derive(Debug)]
 pub enum Error {
     Net(String),
@@ -13,12 +12,10 @@ pub enum Error {
     Twitch(String),
     Data(&'static str),
     Io(String),
-    /// Something the person has to do, shown as it is.
     User(String),
 }
 
 impl Error {
-    /// True when the same request can work a little later.
     pub fn retryable(&self) -> bool {
         matches!(self, Error::Net(_) | Error::Busy | Error::Status(429 | 500..=599))
     }
@@ -44,7 +41,6 @@ impl std::error::Error for Error {}
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        // Stream addresses are signed, so the address must not survive here.
         let e = e.without_url();
         let mut inner: &dyn std::error::Error = &e;
         while let Some(next) = inner.source() {

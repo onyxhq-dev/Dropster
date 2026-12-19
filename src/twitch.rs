@@ -1,5 +1,3 @@
-//! Everything that is asked from Twitch's GraphQL service, and the public campaign list.
-
 use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
@@ -14,7 +12,6 @@ use crate::http::Http;
 
 struct Op(&'static str, &'static str);
 
-// Twitch changes these from time to time. An old one is answered with `PersistedQueryNotFound`.
 const INVENTORY: Op = Op("Inventory", "d86775d0ef16a63a33ad52e80eaff963b2d5b72fada7c991504a57496e1d8e4b");
 const SESSION: Op = Op("DropCurrentSessionContext", "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b");
 const CLAIM: Op = Op("DropsPage_ClaimDropRewards", "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930");
@@ -27,10 +24,8 @@ const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
 const LIST_FILE: &str = "campaigns.json";
 const ETAG_FILE: &str = "campaigns.etag";
-/// At most 5 requests per second.
 const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 
-/// Twitch's own minute counter for the drop it currently credits.
 pub struct Session {
     pub drop_id: String,
     pub minutes: u32,
@@ -57,7 +52,6 @@ impl Twitch {
         read_session(&self.gql(&SESSION, json!({"channelID": channel_id, "channelLogin": ""})).await?)
     }
 
-    /// True when the drop is theirs, also if it already was.
     pub async fn claim(&self, claim_id: &str) -> Result<bool> {
         match self.gql(&CLAIM, json!({"input": {"dropInstanceID": claim_id}})).await {
             Ok(answer) => Ok(read_claim(&answer)),
@@ -66,7 +60,6 @@ impl Twitch {
         }
     }
 
-    /// Live channels of a game with drops enabled.
     pub async fn channels(&self, slug: &str) -> Result<Vec<Channel>> {
         let variables = json!({
             "slug": slug, "limit": 30, "imageWidth": 50, "includeCostreaming": false, "sortTypeIsRecency": false,
@@ -79,7 +72,6 @@ impl Twitch {
         Ok(read_channels(&self.gql(&DIRECTORY, variables).await?))
     }
 
-    /// Channel id and game id, `None` when the channel is offline.
     pub async fn live_game(&self, login: &str) -> Result<Option<(String, String)>> {
         let answer = self.gql(&STREAM, json!({"channel": login})).await?;
         let user = &answer["data"]["user"];
@@ -90,7 +82,6 @@ impl Twitch {
         Ok(text(&user["id"]).zip(text(&user["broadcastSettings"]["game"]["id"])))
     }
 
-    /// Signature and token that open the stream's playlist.
     pub async fn playback(&self, login: &str) -> Result<(String, String)> {
         let variables = json!({
             "login": login, "isLive": true, "isVod": false, "vodID": "", "platform": "web", "playerType": "site",
@@ -132,7 +123,6 @@ impl Twitch {
     }
 }
 
-/// Twitch reports most problems inside an answer with status 200.
 pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value> {
     const BUSY: [&str; 5] =
         ["service error", "service timeout", "service unavailable", "request cancelled", "context deadline exceeded"];
@@ -146,7 +136,6 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
         match error["message"].as_str().unwrap_or("no reason given") {
             "PersistedQueryNotFound" => return Err(Error::Outdated(op)),
             m if BUSY.contains(&m) => return Err(Error::Busy),
-            // One part of the answer is missing, the rest is usable.
             "server error" if op != INVENTORY.0 && answer["data"].is_object() => {}
             "server error" => return Err(Error::Busy),
             m => return Err(Error::Twitch(m.to_owned())),
@@ -251,7 +240,6 @@ mod tests {
             c(200, r#"{"errors":[{"message":"failed integrity check"}],"data":{}}"#),
             Err(Error::Twitch(_))
         ));
-        // A part of the answer is missing. An inventory like that would look like lost progress.
         let partial = r#"{"errors":[{"message":"server error"}],"data":{"user":null}}"#;
         assert!(check_answer("DirectoryPage_Game", 200, partial.as_bytes()).is_ok());
         assert!(matches!(c(200, partial), Err(Error::Busy)));
@@ -302,14 +290,14 @@ mod tests {
         let (mut list, old) = List::load(&dir);
         assert!(old.is_empty());
         assert_eq!(list.fetch(&http, &dir).await.unwrap().unwrap().len(), 9);
-        let (mut list, old) = List::load(&dir); // after a restart
+        let (mut list, old) = List::load(&dir);
         assert_eq!(old.len(), 9);
         assert!(list.fetch(&http, &dir).await.unwrap().is_none());
         assert!(list.fetch(&http, &dir).await.unwrap_err().retryable());
         let heads = asked.join().unwrap();
         assert!(!heads[0].contains("if-none-match") && heads[1].contains("if-none-match: w/\"one\""));
         std::fs::write(dir.join("campaigns.json"), b"half").unwrap();
-        let (list, old) = List::load(&dir); // a broken copy must not be taken for the current list
+        let (list, old) = List::load(&dir);
         assert!(old.is_empty() && list.etag.is_none());
     }
 }

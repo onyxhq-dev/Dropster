@@ -1,6 +1,3 @@
-//! Watching a stream the way Twitch counts it: read the playlist, ask for each new segment with HEAD.
-//! No video is downloaded.
-
 use reqwest::Url;
 
 use crate::account::identity;
@@ -10,7 +7,6 @@ use crate::twitch::Twitch;
 const USHER: &str = "https://usher.ttvnw.net/api/channel/hls";
 
 pub enum Poll {
-    /// How many new segments were asked for.
     Watched(usize),
     Refused,
     Ended,
@@ -18,7 +14,6 @@ pub enum Poll {
 
 pub struct Watch {
     pub login: String,
-    /// The lowest quality. Its address is signed and stops working after about 20 minutes.
     playlist: Option<String>,
     seen: Vec<String>,
     refused: u8,
@@ -66,7 +61,6 @@ impl Watch {
         }
     }
 
-    /// Address and text of the playlist, `None` when the stream has ended.
     async fn media(&mut self, twitch: &Twitch) -> Result<Option<(String, String)>> {
         if let Some(address) = &self.playlist {
             let (status, body) = request(twitch, reqwest::Method::GET, address).await?;
@@ -111,19 +105,16 @@ impl Watch {
     }
 }
 
-/// These addresses carry their own signature. The login is never sent to them.
 async fn request(twitch: &Twitch, method: reqwest::Method, address: &str) -> Result<(u16, String)> {
     let agent = &identity(&twitch.account.client_id, &twitch.account.device_id)["user-agent"];
     let (status, body) = twitch.http.send(|c| c.request(method.clone(), address).header("user-agent", agent)).await?;
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
-/// The lowest quality of a master playlist, Twitch lists it last.
 pub fn lowest(master: &str) -> Option<String> {
     addresses(master, "#EXT-X-STREAM-INF").last().map(str::to_owned)
 }
 
-/// The segments of a playlist. Ads count like everything else, prefetch hints do not.
 pub fn segments(media: &str, base: &str) -> Vec<String> {
     let Ok(base) = Url::parse(base) else {
         return Vec::new();
@@ -135,7 +126,6 @@ pub fn segments(media: &str, base: &str) -> Vec<String> {
         .collect()
 }
 
-/// The lines that come directly after a line with this tag.
 fn addresses<'a>(playlist: &'a str, tag: &'a str) -> impl Iterator<Item = &'a str> {
     let lines = playlist.lines().map(str::trim);
     lines.clone().zip(lines.skip(1)).filter(move |(a, b)| a.starts_with(tag) && !b.starts_with('#')).map(|(_, b)| b)

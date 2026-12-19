@@ -23,7 +23,6 @@ impl Http {
     pub fn new() -> Http {
         let client = Client::builder()
             .timeout(Duration::from_secs(10))
-            // Twitch resets connections that were idle for about 20 seconds.
             .pool_idle_timeout(Duration::from_secs(10))
             .build()
             .expect("the HTTP client has fixed settings");
@@ -39,7 +38,6 @@ impl Http {
         Http { fake: Some(at), ..Http::new() }
     }
 
-    /// Status and body. A dropped connection is tried once more, a timeout is not.
     pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<(u16, Vec<u8>)> {
         self.answer(make).await.map(|a| (a.status, a.body))
     }
@@ -114,7 +112,7 @@ mod tests {
         let at = l.local_addr().unwrap();
         std::thread::spawn(move || {
             use std::io::{Read, Write};
-            drop(l.accept().unwrap()); // first connection: closed without an answer
+            drop(l.accept().unwrap());
             let mut s = l.accept().unwrap().0;
             let _ = s.read(&mut [0; 1024]);
             s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").unwrap();

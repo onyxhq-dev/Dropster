@@ -1,17 +1,12 @@
-//! Decides whether Twitch is counting the time, only from numbers Twitch itself reports.
-
 use std::collections::HashMap;
 
 use crate::twitch::Session;
 
-/// Watched seconds without a gain after which a channel is given up.
 const STALL: i64 = 600;
-/// A longer pause between two polls means the computer slept or was offline.
 const LONGEST_GAP: i64 = 60;
 
 #[derive(Debug, PartialEq)]
 pub enum Step {
-    /// A new starting point. It may be left over from earlier watching, so it proves nothing.
     First,
     Same,
     Gained(u32),
@@ -23,7 +18,6 @@ pub enum Step {
 pub struct Tracker {
     minutes: HashMap<String, u32>,
     last_poll: Option<i64>,
-    /// Seconds really watched since the last gain.
     idle: i64,
 }
 
@@ -32,7 +26,6 @@ impl Tracker {
         Tracker::default()
     }
 
-    /// Call after every poll of the stream.
     pub fn polled(&mut self, now: i64, ok: bool) {
         let gap = now - self.last_poll.replace(now).unwrap_or(now);
         if ok && (0..=LONGEST_GAP).contains(&gap) {
@@ -48,7 +41,6 @@ impl Tracker {
         self.idle = 0;
     }
 
-    /// Call with Twitch's counter.
     pub fn see(&mut self, session: Option<&Session>) -> Step {
         if let Some(s) = session {
             let before = self.minutes.insert(s.drop_id.clone(), s.minutes);
@@ -73,7 +65,6 @@ mod tests {
         Session { drop_id: id.into(), minutes, required: 60 }
     }
 
-    /// Polls every 20 seconds and returns the new time.
     fn watch(t: &mut Tracker, from: i64, seconds: i64) -> i64 {
         for i in 0..=seconds / 20 {
             t.polled(from + i * 20, true);
@@ -84,12 +75,12 @@ mod tests {
     #[test]
     fn only_a_rising_counter_is_progress() {
         let mut t = Tracker::new();
-        assert_eq!(t.see(Some(&s("a", 41))), Step::First); // left over from earlier, proves nothing
+        assert_eq!(t.see(Some(&s("a", 41))), Step::First);
         assert_eq!(t.see(Some(&s("a", 41))), Step::Same);
         assert_eq!(t.see(Some(&s("a", 43))), Step::Gained(2));
-        assert_eq!(t.see(Some(&s("b", 5))), Step::First); // another drop, new starting point
+        assert_eq!(t.see(Some(&s("b", 5))), Step::First);
         assert_eq!(t.see(Some(&s("b", 60))), Step::Full);
-        assert_eq!(Tracker::new().see(Some(&s("a", 60))), Step::Full); // was full before we came
+        assert_eq!(Tracker::new().see(Some(&s("a", 60))), Step::Full);
     }
 
     #[test]
@@ -113,10 +104,10 @@ mod tests {
     fn sleep_and_outages_do_not_count_as_watching() {
         let mut t = Tracker::new();
         let now = watch(&mut t, 0, 300);
-        t.polled(now + 7200, true); // the PC slept for two hours
+        t.polled(now + 7200, true);
         for i in 1..60 {
             t.polled(now + 7200 + i * 20, false);
-        } // then 20 minutes without network
+        }
         assert_eq!(t.see(None), Step::Same);
     }
 

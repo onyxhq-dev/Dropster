@@ -1,5 +1,3 @@
-//! Who we are for Twitch: the stored login, signing in with a code, checking it.
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::http::Http;
 
-/// Twitch's TV app. The only one that still signs in with a code.
 pub const TV: &str = "ue6666qo983tsx6so1t0vnawi233wa";
-/// Twitch's Android app. The original TwitchDropsMiner signs in as this one.
 pub const ANDROID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
 
 const TV_ORIGIN: &str = "https://android.tv.twitch.tv";
@@ -23,7 +19,6 @@ const ANDROID_AGENT: &str =
 const OAUTH: &str = "https://id.twitch.tv/oauth2";
 const FILE: &str = "account.json";
 
-/// No `Debug`, so that it cannot be printed by accident.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
     pub client_id: String,
@@ -52,7 +47,6 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("DATA_DIR").map_or_else(|| "data".into(), PathBuf::from)
 }
 
-/// Writes a file so that a crash never leaves half of it, readable by its owner only.
 pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -70,7 +64,6 @@ pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
     Ok(fs::rename(&partial, path)?)
 }
 
-/// The stored login. An unreadable file means signed out and is put aside, not deleted.
 pub fn load(dir: &Path) -> Option<Account> {
     let path = dir.join(FILE);
     let body = fs::read(&path).ok()?;
@@ -94,7 +87,6 @@ impl Account {
     }
 }
 
-/// The headers that go with a client. A token only works together with the client it was made for.
 pub fn identity(client_id: &str, device_id: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     let mut set = |name, value: &str| {
@@ -152,7 +144,6 @@ pub async fn start_login(http: &Http, device_id: &str) -> Result<DeviceCode> {
     })
 }
 
-/// `None` while the user has not confirmed the code yet.
 pub async fn poll_login(http: &Http, device_id: &str, code: &DeviceCode) -> Result<Option<String>> {
     let form = [
         ("client_id", TV),
@@ -184,7 +175,6 @@ fn message(body: &[u8]) -> String {
     answer["message"].as_str().unwrap_or("no reason given").to_owned()
 }
 
-/// Asks Twitch whose login this is and how long it lasts.
 pub async fn check(http: &Http, token: &str) -> Result<Who> {
     let (status, body) =
         http.send(|c| c.get(format!("{OAUTH}/validate")).header("authorization", format!("OAuth {token}"))).await?;

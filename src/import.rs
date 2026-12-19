@@ -1,11 +1,8 @@
-//! Finds the login in the `cookies.jar` of the original TwitchDropsMiner.
-
 use serde_json::Value;
 
 const COOKIE: &str = "auth-token";
 const TOKEN_LENGTH: usize = 30;
 
-/// Newer files are JSON. Older ones are a Python pickle, of which only the one text is searched, nothing is run.
 pub fn token_from_cookies(file: &[u8]) -> Option<String> {
     let is_token = |s: &&str| s.len() == TOKEN_LENGTH && s.bytes().all(|b| b.is_ascii_alphanumeric());
     if file.first() == Some(&b'{') {
@@ -14,7 +11,6 @@ pub fn token_from_cookies(file: &[u8]) -> Option<String> {
         return tokens.find(is_token).map(str::to_owned);
     }
     let start = file.windows(COOKIE.len()).position(|w| w == COOKIE.as_bytes())? + COOKIE.len();
-    // In a pickle a short text is the byte 0x8c, its length, then the text.
     file[start..]
         .windows(2 + TOKEN_LENGTH)
         .filter(|w| w[0] == 0x8c && usize::from(w[1]) == TOKEN_LENGTH)
