@@ -16,6 +16,7 @@ pub struct Live {
     pub game: String,
     pub on: bool,
     pub dead: bool,
+    pub broken: bool,
     pub refuses: bool,
     pub credits: Option<String>,
 }
@@ -45,6 +46,10 @@ pub struct World {
     pub list_status: u16,
     pub inventory_status: u16,
     pub refuses_claims: bool,
+    pub claim_error: bool,
+    pub directory_error: &'static str,
+    pub empty_list: bool,
+    pub delay: u64,
     pub lags_until: i64,
     pub stale: usize,
     pub confirmed: bool,
@@ -67,6 +72,7 @@ impl World {
             game: game.into(),
             on: true,
             dead: false,
+            broken: false,
             refuses: false,
             credits: None,
         });
@@ -220,8 +226,9 @@ impl World {
         let ok = |v: Value| (200, v.to_string());
         match path.trim_start_matches('/').split('/').next().unwrap() {
             "dropsalerts.com" => {
-                let all: Vec<Value> = self.campaigns.iter().map(|c| self.raw(c, false)).collect();
-                let tag = format!("{}", self.campaigns.len());
+                let all: Vec<Value> =
+                    self.campaigns.iter().filter(|_| !self.empty_list).map(|c| self.raw(c, false)).collect();
+                let tag = format!("{}{}", self.campaigns.len(), self.empty_list);
                 match (self.list_status, etag == Some(&tag)) {
                     (200, true) => (304, String::new()),
                     (200, false) => ok(
@@ -248,6 +255,10 @@ impl World {
                     self.wrong_401 = self.wrong_401.saturating_sub(1);
                     return (401, String::new());
                 }
+                let directory = name == "DirectoryPage_Game" && operation["variables"]["slug"] == self.directory_error;
+                if directory || (name == "DropsPage_ClaimDropRewards" && self.claim_error) {
+                    return ok(json!({"errors": [{"message": "PersistedQueryNotFound"}]}));
+                }
                 match self.gql(&operation) {
                     Ok(data) => ok(json!({ "data": data })),
                     Err(status) => (status, String::new()),
@@ -259,6 +270,7 @@ impl World {
                 }
                 _ => (404, String::new()),
             },
+            "video.example" if self.channels.iter().any(|c| c.login == login && c.broken) => (503, String::new()),
             "video.example" if file.ends_with("m3u8") => match self.channels.iter().find(|c| c.login == login) {
                 Some(c) if c.on => (200, format!("#EXTM3U\n#EXTINF:2.0,live\n{login}-{}.ts\n", self.now)),
                 _ => (404, String::new()),
@@ -280,9 +292,11 @@ async fn handle(State(world): State<Shared>, request: Request) -> Response {
     let body = to_bytes(body, 1 << 20).await.unwrap();
     let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
     let (path, auth) = (parts.uri.path(), header("authorization").is_some());
+    let delay = world.lock().unwrap().delay;
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     let mut world = world.lock().unwrap();
     let (status, text) = world.answer(parts.method.as_str(), path, auth, header("if-none-match"), &body);
-    let tag = world.campaigns.len().to_string();
+    let tag = format!("{}{}", world.campaigns.len(), world.empty_list);
     (StatusCode::from_u16(status).unwrap(), [("etag", tag)], text).into_response()
 }
 

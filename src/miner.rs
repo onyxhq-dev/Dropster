@@ -34,6 +34,7 @@ const LONGEST_PAUSE: i64 = 5 * 60;
 const SHOW_AFTER: i64 = 60;
 const MOST_GAMES: usize = 200;
 const MOST_ASKED: usize = 10;
+const POLL_TRIES: u32 = 3;
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -195,6 +196,7 @@ impl Miner {
         loop {
             let now = campaign::now();
             beat.store(now, Ordering::Relaxed);
+            self.publish(now);
             let due = self.tick(now).await;
             let wait = (due - campaign::now()).clamp(0, 60) as u64;
             tokio::select! {
@@ -224,17 +226,18 @@ impl Miner {
             let first = self.lists.fails == 0;
             let done = self.read_list(now).await;
             self.settle(now, done, |m| &mut m.lists, LONGEST_PAUSE).await;
+            self.lists.due = self.lists.due.max(self.listed + LIST_PAUSE);
             if first {
                 self.look.due = self.look.due.min(now);
             }
         }
         if self.twitch.is_some() && self.look.due <= now {
             let done = self.read_inventory(now).await;
-            self.settle(now, done, |m| &mut m.look, LONGEST_PAUSE).await;
+            self.settle(now, done, |m| &mut m.look, SHOW_AFTER).await;
         }
         if self.can_mine() && self.choose.due <= now {
             let done = self.choose_channel(now).await;
-            self.settle(now, done, |m| &mut m.choose, LONGEST_PAUSE).await;
+            self.settle(now, done, |m| &mut m.choose, SHOW_AFTER).await;
         }
         if self.current.is_some() && self.poll.due <= now {
             let done = self.watch_on(now).await;
@@ -372,12 +375,17 @@ impl Miner {
 
     async fn read_list(&mut self, now: i64) -> Result<i64> {
         let list = self.list.fetch(&self.http, &self.dir).await.map_err(|e| match e {
+            Error::Data(_) => {
+                self.listed = now;
+                Error::Net("campaign list".into())
+            }
             Error::Net(_) => Error::Net("campaign list".into()),
             e => e,
         })?;
         if let Some(list) = list {
             self.public = list;
             self.rebuild();
+            self.choose.due = now;
         }
         self.listed = now;
         Ok(now + REFRESH)
@@ -398,13 +406,22 @@ impl Miner {
         self.inventory = Some(inventory);
         self.rebuild();
         self.notice(now, rose);
+        self.choose.due = now;
 
         let mut refused = false;
         for claim in claims {
             if self.store.settings.claimed.contains_key(&claim.drop_id) {
                 continue;
             }
-            if twitch.claim(&claim.claim_id).await? {
+            let claimed = match twitch.claim(&claim.claim_id).await {
+                Err(Error::Login) => return Err(Error::Login),
+                Err(e) => {
+                    self.store.note(now, Kind::Problem, &plain(e));
+                    false
+                }
+                Ok(claimed) => claimed,
+            };
+            if claimed {
                 self.store.settings.claimed.insert(claim.drop_id, claim.ends_at);
                 self.store.save()?;
                 self.store.note(now, Kind::Claimed, &format!("Claimed {} ({})", claim.name, claim.game));
@@ -421,7 +438,6 @@ impl Miner {
             drops.any(|d| d.id == *id && !d.claimed)
         };
         self.wanted = self.wanted.take().filter(open);
-        self.choose.due = now;
         if refused || self.wanted.is_some() {
             self.claim_fails += 1;
             return Ok(now + (30 << self.claim_fails.min(5)).min(600));
@@ -519,7 +535,15 @@ impl Miner {
         };
         let slug = &campaign.game.slug;
         if !slug.is_empty() && !directory.contains_key(slug) {
-            directory.insert(slug.clone(), twitch.channels(slug).await?);
+            let found = match twitch.channels(slug).await {
+                Err(e) if e.retryable() || matches!(e, Error::Login) => return Err(e),
+                Err(e) => {
+                    self.store.note(now, Kind::Problem, &plain(e));
+                    Vec::new()
+                }
+                Ok(found) => found,
+            };
+            directory.insert(slug.clone(), found);
         }
         let all = candidates(campaign, directory.get(slug).map(Vec::as_slice).unwrap_or_default());
         let tried = self.attempts.get(&campaign.id).map(|a| a.tried.clone()).unwrap_or_default();
@@ -592,7 +616,7 @@ impl Miner {
                 return Ok(now);
             }
             Ok(Poll::Watched(_) | Poll::Refused) => {}
-            Err(e) if stops_everything(&e) => return Err(e),
+            Err(e) if stops_everything(&e) && !(e.retryable() && self.poll.fails >= POLL_TRIES) => return Err(e),
             Err(_) => {
                 self.leave(now, "cannot be watched right now");
                 return Ok(now);
@@ -747,6 +771,10 @@ impl Miner {
                         list.push(game.to_owned());
                     }
                 }
+                let added = list.starts_with(&self.store.settings.games);
+                if let Some(current) = self.current.as_mut().filter(|_| !added) {
+                    current.by_hand = false;
+                }
                 self.store.settings.games = list;
                 self.store.save().map_err(plain)?;
                 self.choose.due = now;
@@ -767,6 +795,10 @@ impl Miner {
                 let allowed = campaign.allowed.is_empty() || campaign.allowed.contains(&login);
                 match live {
                     Some((id, game)) if game == campaign.game.id && allowed => {
+                        if self.current.as_ref().is_none_or(|c| c.campaign != campaign.id) {
+                            self.panel.clear();
+                            self.panel_at = 0;
+                        }
                         self.attempts.remove(&campaign.id);
                         self.start_by_hand(now, &campaign, login, id)?;
                     }
@@ -975,6 +1007,7 @@ fn new_attempt() -> Attempt {
 }
 
 fn candidates(campaign: &Campaign, directory: &[Channel]) -> Vec<Channel> {
+    let fresh = |c: &Channel| directory.iter().any(|d| d.login == c.login);
     let mut all = directory.to_vec();
     for known in &campaign.live {
         if !all.iter().any(|c| c.login == known.login) {
@@ -989,7 +1022,7 @@ fn candidates(campaign: &Campaign, directory: &[Channel]) -> Vec<Channel> {
             }
         }
     }
-    all.sort_by_key(|c| std::cmp::Reverse(c.viewers));
+    all.sort_by_key(|c| (!fresh(c), std::cmp::Reverse(c.viewers)));
     all
 }
 
@@ -1404,6 +1437,122 @@ mod tests {
         t.say(Command::Pause).await.unwrap();
         t.run(0).await;
         assert_eq!(t.watching(), "nobody");
+    }
+
+    #[tokio::test]
+    async fn a_channel_whose_video_server_is_broken_is_left() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(3 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.world(|w| w.live("rust_one").broken = true);
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        t.run(HOUR).await;
+        assert!(t.world(|w| w.claimed.len()) == 3);
+    }
+
+    #[tokio::test]
+    async fn back_within_a_minute_and_a_half_after_an_outage_without_a_stream() {
+        for hours in [1, 3, 7] {
+            let mut t = Test::new(two_games(), &["Rust"]).await;
+            t.world(|w| w.down = true);
+            t.run(hours * HOUR).await;
+            t.world(|w| w.down = false);
+            t.miner.lists.due = t.now + 4 * HOUR;
+            t.run(90).await;
+            assert_ne!(t.state()["idle"]["text"], "Getting ready");
+            t.miner.lists.due = t.now;
+            t.run(5).await;
+            assert_eq!(t.watching(), "rust_one", "after {hours} hours");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_always_fails_does_not_stop_the_rest() {
+        let mut t = Test::new(two_games(), &["Tarkov", "Rust"]).await;
+        t.world(|w| w.claim_error = true);
+        t.run(2 * HOUR).await;
+        assert!(t.world(|w| w.minutes["r2"]) >= 15);
+        assert!(t.noted("Twitch did not hand out") >= 2);
+        t.world(|w| w.claim_error = false);
+        t.run(15 * MINUTE).await;
+        assert_eq!(t.world(|w| w.claimed.len()), 3);
+    }
+
+    #[tokio::test]
+    async fn old_channels_in_the_list_do_not_hide_the_live_ones() {
+        let mut world = two_games();
+        world.stale = 12;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn one_broken_channel_list_does_not_block_the_other_games() {
+        let mut world = two_games();
+        world.directory_error = "rust";
+        let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+    }
+
+    #[tokio::test]
+    async fn changing_the_order_ends_a_choice_by_hand_but_adding_a_game_does_not() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(MINUTE).await;
+        t.say(Command::Switch { campaign: "rust".into(), channel: "rust_two".into() }).await.unwrap();
+        t.say(Command::Games { games: vec!["Rust".into(), "Tarkov".into()] }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        t.say(Command::Games { games: vec!["Tarkov".into()] }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+    }
+
+    #[tokio::test]
+    async fn the_channel_list_belongs_to_the_game_after_a_switch() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(MINUTE).await;
+        t.say(Command::Switch { campaign: "tarkov".into(), channel: "tarkov_one".into() }).await.unwrap();
+        t.run(5).await;
+        let state = t.state();
+        let mut channels = state["channels"].as_array().unwrap().iter();
+        assert!(channels.all(|c| c["login"].as_str().unwrap().starts_with("rust") == (c["game"] == "Rust")));
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_does_not_replace_the_good_one() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(MINUTE).await;
+        let before = t.world(|w| {
+            w.empty_list = true;
+            w.asked("dropsalerts")
+        });
+        t.run(50 * MINUTE).await;
+        assert!(t.miner.all.len() == 2 && t.state()["problem"].as_str().unwrap().contains("campaign list"));
+        assert!(t.world(|w| w.asked("dropsalerts")) - before <= 5);
+    }
+
+    #[tokio::test]
+    async fn the_page_shows_a_change_before_twitch_answers() {
+        let Test { world, miner, mut page, .. } = Test::new(two_games(), &[]).await;
+        world.lock().unwrap().delay = 700;
+        let (requests, inbox) = mpsc::channel(8);
+        let page = async {
+            let soon = Duration::from_millis(400);
+            tokio::time::timeout(soon, page.changed()).await.expect("a state at once").unwrap();
+            let (reply, answer) = oneshot::channel();
+            let command = Command::Games { games: vec!["Rust".into()] };
+            requests.send(Request { command, reply }).await.ok().unwrap();
+            answer.await.unwrap().unwrap();
+            let shown = page.wait_for(|state| state.contains("\"games\":[\"Rust\"]"));
+            tokio::time::timeout(soon, shown).await.expect("the new games at once").unwrap();
+        };
+        tokio::select! {
+            () = miner.run(inbox, Arc::default()) => {}
+            () = page => {}
+        }
     }
 
     #[tokio::test]

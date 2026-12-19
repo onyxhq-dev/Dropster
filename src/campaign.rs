@@ -273,7 +273,7 @@ impl RawDrop {
 
 pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let list: RawList = serde_json::from_slice(body).map_err(|_| Error::Data("campaign list"))?;
-    Ok(list
+    let all: Vec<Campaign> = list
         .games
         .iter()
         .flat_map(|g| g.rewards.iter().map(move |raw| (g, raw)))
@@ -282,7 +282,8 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
             campaign.game.cover = campaign.game.cover.or_else(|| g.cover.clone());
             (campaign.status.as_deref() == Some("ACTIVE")).then(|| campaign.read())?
         })
-        .collect())
+        .collect();
+    if all.is_empty() { Err(Error::Data("campaign list")) } else { Ok(all) }
 }
 
 pub fn parse_inventory(data: &Value) -> Result<Inventory> {
