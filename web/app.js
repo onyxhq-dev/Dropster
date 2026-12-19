@@ -73,6 +73,7 @@ async function change(id) {
     return toast('No connection to Drop Miner');
   }
   localStorage.setItem('lang', id);
+  delete found.error;
   drawn.clear();
   render();
 }
@@ -154,15 +155,17 @@ function tone(c) {
   return tones.get(address) ?? PLAIN;
 }
 
-const pressed = box => {
-  const on = box.querySelector('.filter>[aria-pressed=true]');
-  return on && { on, key: on.dataset.key, left: on.offsetLeft, width: on.offsetWidth };
-};
+const spot = on => on && { on, key: on.dataset.key ?? on.pathname, left: on.offsetLeft, width: on.offsetWidth };
+const pressed = box => spot(box.querySelector('.filter>[aria-pressed=true]'));
 function slide(from, to) {
-  if (!from || !to || from.key === to.key || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!from || !to || from.key === to.key || from.left === to.left || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const move = { duration: 280, easing: 'cubic-bezier(.3,.7,.2,1)' };
-  to.on.animate([{ left: `${from.left - to.left}px`, width: `${from.width}px` }, { left: 0, width: '100%' }], { ...move, pseudoElement: '::before' });
-  to.on.animate({ color: ['var(--dim)', '#000'] }, move);
+  const both = [
+    to.on.animate([{ left: `${from.left - to.left}px`, width: `${from.width}px`, offset: 0 }], { ...move, pseudoElement: '::before' }),
+    to.on.animate([{ color: 'var(--dim)', offset: 0 }], move),
+  ];
+  for (const a of both) a.pause();
+  requestAnimationFrame(() => requestAnimationFrame(() => both.forEach(a => a.play())));
 }
 
 const drawn = new Map();
@@ -815,11 +818,17 @@ function tabs(open) {
 function render() {
   if (!S) return;
   const at = page();
+  if ($('page-settings').hidden) {
+    $('tabs').replaceChildren();
+    drawn.delete('tabs');
+  }
   for (const name of PAGES) $('page-' + name).hidden = name !== at;
+  const left = document.querySelector('nav [aria-current]');
   for (const a of document.querySelectorAll('nav a')) {
     if (a.pathname === '/' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
   draw('notices', S.held, notices);
   draw('people', [people, seat, name()], accounts);

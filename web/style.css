@@ -246,13 +246,14 @@ nav [aria-current] svg{color:var(--k)}
   .bar{position:fixed;z-index:5;inset:auto 10px calc(10px + env(safe-area-inset-bottom));height:auto;padding:6px;background:#1a1a1e;border:0;border-radius:22px}
   .bar .brand,.foot{display:none}
   .phone{display:flex}
-  nav{display:grid;grid-template-columns:repeat(5,auto)}
+  nav{display:grid;grid-template-columns:repeat(5,auto);isolation:isolate}
   #bell{margin:0;gap:4px}
   .notices{inset:auto 10px calc(92px + env(safe-area-inset-bottom));max-height:calc(100vh - 120px)}
   #count{top:2px}
   nav>*{flex-direction:column;gap:4px;padding:9px 0 7px;font-size:min(13px,3.200vw);border-radius:16px}
   nav span{display:inline}
-  nav a[aria-current]{background:#303035}
+  nav a[aria-current]{background:none}
+  nav [aria-current]::before{content:"";position:absolute;z-index:-1;inset:0 auto 0 0;width:100%;border-radius:16px;background:#303035}
   .mining{gap:30px}
   .hero{min-height:0}
   .hero.with-art{padding-top:132px}
