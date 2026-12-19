@@ -1,0 +1,42 @@
+# Drop Miner
+
+Earns Twitch drops for the games you pick and claims them. One small Rust program with its own web page, made for a home server. It never downloads video.
+
+Not affiliated with Twitch. Use it at your own risk.
+
+## Install on Unraid
+
+Put this folder on the server, open the terminal and run:
+
+```sh
+cd /path/to/this/folder
+docker build -t drop-miner .
+cp unraid/drop-miner.xml /boot/config/plugins/dockerMan/templates-user/my-drop-miner.xml
+mkdir -p /mnt/user/appdata/drop-miner && chown 99:100 /mnt/user/appdata/drop-miner
+```
+
+Then on the Docker page: Add Container, choose the template `drop-miner`, fill in a password, Apply. Click the icon and choose WebUI.
+
+## Install anywhere else
+
+```sh
+docker build -t drop-miner .
+docker run -d --name drop-miner --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-one -v drop-miner:/data drop-miner
+```
+
+The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network.
+
+## Update
+
+Replace the folder with the new version and run `docker build -t drop-miner .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
+
+## Move from TwitchDropsMiner
+
+Close the original. On the page under Settings, choose its `cookies.jar` for the login and its `settings.json` for the games.
+
+## Good to know
+
+- Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
+- While you watch Twitch yourself, pause it under Settings.
+- Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it.
+- Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.

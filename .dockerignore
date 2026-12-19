@@ -1,4 +1,6 @@
 *
 !Cargo.toml
 !Cargo.lock
+!THIRD_PARTY.md
 !src
+!web
