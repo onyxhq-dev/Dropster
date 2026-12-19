@@ -561,7 +561,7 @@ function render() {
     const { campaign: id, drop, channel } = S.current ?? {};
     draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel, allChannels], channels);
-    draw('log', S.activity.slice(0, 3), () => S.activity.slice(0, 3).map(logLine));
+    draw('log', S.activity.slice(0, 8), () => S.activity.slice(0, 8).map(logLine));
     draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
     $('side').hidden = !S.account || !canMine();
