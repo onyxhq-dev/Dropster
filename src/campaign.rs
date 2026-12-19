@@ -68,7 +68,7 @@ pub struct Award {
     pub count: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Inventory {
     pub campaigns: Vec<Campaign>,
     /// By reward id: every reward the account ever got, with the last time.
@@ -422,11 +422,9 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
         .collect()
 }
 
-pub fn moved(before: &Inventory, after: &Inventory) -> Vec<String> {
-    let minutes = |inventory: &Inventory, drop: &str| {
-        inventory.campaigns.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or(0, |d| d.minutes)
-    };
-    let rose = |c: &&Campaign| c.drops.iter().any(|d| d.minutes > minutes(before, &d.id));
+pub fn moved(before: &[Campaign], after: &Inventory) -> Vec<String> {
+    let minutes = |drop: &str| before.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or(0, |d| d.minutes);
+    let rose = |c: &&Campaign| c.drops.iter().any(|d| d.minutes > minutes(&d.id));
     after.campaigns.iter().filter(rose).map(|c| c.id.clone()).collect()
 }
 
@@ -528,7 +526,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn finds_campaigns_that_moved() {
-        let (before, mut after) = (inventory(), inventory());
+        let (before, mut after) = (all(), inventory());
         assert!(moved(&before, &after).is_empty());
         after.campaigns[0].drops[2].minutes += 10;
         assert_eq!(moved(&before, &after), [after.campaigns[0].id.clone()]);

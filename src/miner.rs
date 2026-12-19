@@ -1,0 +1,1496 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::account::{self, ANDROID, Account, DeviceCode, TV};
+use crate::campaign::{self, Campaign, Channel, Inventory, claimable, merge, moved};
+use crate::error::{Error, Result};
+use crate::http::Http;
+use crate::progress::{Step, Tracker};
+use crate::store::{Kind, Store};
+use crate::twitch::{List, Session, Twitch};
+use crate::watch::{Poll, Watch};
+
+const REFRESH: i64 = 30 * 60;
+const LIST_PAUSE: i64 = 5 * 60;
+const LOOK_AGAIN: i64 = 5 * 60;
+const POLL: i64 = 20;
+const COUNTER_EVERY: u32 = 3;
+const STREAM_EVERY: u32 = 15;
+const AVOID: i64 = 5 * 60;
+const REMEMBER: i64 = 7 * 24 * 60 * 60;
+const TRIES: usize = 3;
+const ASIDE: i64 = 60 * 60;
+const ASIDE_MOST: i64 = 24 * 60 * 60;
+const PANEL: i64 = 5 * 60;
+const LONGEST_PAUSE: i64 = 5 * 60;
+const SHOW_AFTER: i64 = 60;
+const MOST_GAMES: usize = 200;
+const MOST_ASKED: usize = 10;
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Command {
+    SignIn,
+    SignOut,
+    Games {
+        games: Vec<String>,
+    },
+    Mine {
+        campaign: String,
+    },
+    Switch {
+        campaign: String,
+        channel: String,
+    },
+    Pause,
+    Resume,
+    Refresh,
+    Catalog,
+    TakeOver,
+    #[serde(skip)]
+    Token {
+        token: String,
+    },
+}
+
+pub type Reply = std::result::Result<String, String>;
+
+pub struct Request {
+    pub command: Command,
+    pub reply: oneshot::Sender<Reply>,
+}
+
+#[derive(Default)]
+struct Job {
+    due: i64,
+    fails: u32,
+    since: i64,
+    error: String,
+}
+
+impl Job {
+    fn done(&mut self, due: i64) {
+        *self = Job { due, ..Job::default() };
+    }
+
+    fn failed(&mut self, now: i64, error: String, most: i64) {
+        if self.fails == 0 {
+            self.since = now;
+        }
+        self.fails += 1;
+        self.error = error;
+        let pause = (5 << (self.fails - 1).min(10)).min(most);
+        let random = i64::from(getrandom::u32().unwrap_or(0) % 41) - 20;
+        self.due = now + (pause + pause * random / 100).max(1);
+    }
+
+    fn problem(&self, now: i64) -> Option<&str> {
+        (self.fails > 0 && now - self.since >= SHOW_AFTER).then_some(self.error.as_str())
+    }
+}
+
+struct Attempt {
+    tried: Vec<String>,
+    until: i64,
+    pause: i64,
+}
+
+struct Code {
+    device: DeviceCode,
+    device_id: String,
+    expires: i64,
+}
+
+struct Current {
+    campaign: String,
+    shown: String,
+    drop: String,
+    channel: String,
+    channel_id: String,
+    by_hand: bool,
+    since: i64,
+    confirmed: Option<i64>,
+    polls: u32,
+    stream: Watch,
+    tracker: Tracker,
+}
+
+pub struct Miner {
+    dir: PathBuf,
+    http: Http,
+    store: Store,
+    state: watch::Sender<String>,
+    list: List,
+    public: Vec<Campaign>,
+    inventory: Option<Inventory>,
+    all: Vec<Campaign>,
+    twitch: Option<Rc<Twitch>>,
+    code: Option<Code>,
+    offer: Option<Account>,
+    signed_out: Option<String>,
+    current: Option<Current>,
+    also: Vec<String>,
+    attempts: HashMap<String, Attempt>,
+    avoid: HashMap<String, i64>,
+    wanted: Option<String>,
+    claim_fails: u32,
+    panel: Vec<Channel>,
+    panel_at: i64,
+    checked: i64,
+    listed: i64,
+    last: i64,
+    lists: Job,
+    look: Job,
+    choose: Job,
+    poll: Job,
+    login: Job,
+}
+
+impl Miner {
+    pub fn new(http: Http, dir: &Path, state: watch::Sender<String>) -> Result<Miner> {
+        let store = Store::open(dir)?;
+        let (list, public) = List::load(dir);
+        let twitch = account::load(dir).map(|a| Rc::new(Twitch::new(http.clone(), a)));
+        Ok(Miner {
+            dir: dir.to_owned(),
+            all: public.clone(),
+            http,
+            store,
+            state,
+            list,
+            public,
+            inventory: None,
+            twitch,
+            code: None,
+            offer: None,
+            signed_out: None,
+            current: None,
+            also: Vec::new(),
+            attempts: HashMap::new(),
+            avoid: HashMap::new(),
+            wanted: None,
+            claim_fails: 0,
+            panel: Vec::new(),
+            panel_at: 0,
+            checked: 0,
+            listed: 0,
+            last: 0,
+            lists: Job::default(),
+            look: Job::default(),
+            choose: Job::default(),
+            poll: Job::default(),
+            login: Job::default(),
+        })
+    }
+
+    pub async fn run(mut self, mut requests: mpsc::Receiver<Request>, beat: Arc<AtomicI64>) {
+        loop {
+            let now = campaign::now();
+            beat.store(now, Ordering::Relaxed);
+            let due = self.tick(now).await;
+            let wait = (due - campaign::now()).clamp(0, 60) as u64;
+            tokio::select! {
+                Some(request) = requests.recv() => {
+                    let reply = self.command(campaign::now(), request.command).await;
+                    let _ = request.reply.send(reply);
+                }
+                () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            }
+        }
+    }
+
+    pub async fn tick(&mut self, now: i64) -> i64 {
+        if now < self.last - 60 {
+            for job in [&mut self.lists, &mut self.look, &mut self.choose, &mut self.poll, &mut self.login] {
+                job.due = now;
+            }
+            (self.listed, self.checked, self.panel_at) = (0, 0, 0);
+        }
+        self.last = now;
+
+        if self.code.is_some() && self.login.due <= now {
+            let done = self.ask_for_login(now).await;
+            self.settle(now, done, |m| &mut m.login, 60).await;
+        }
+        if self.lists.due <= now {
+            let first = self.lists.fails == 0;
+            let done = self.read_list(now).await;
+            self.settle(now, done, |m| &mut m.lists, LONGEST_PAUSE).await;
+            if first {
+                self.look.due = self.look.due.min(now);
+            }
+        }
+        if self.twitch.is_some() && self.look.due <= now {
+            let done = self.read_inventory(now).await;
+            self.settle(now, done, |m| &mut m.look, LONGEST_PAUSE).await;
+        }
+        if self.can_mine() && self.choose.due <= now {
+            let done = self.choose_channel(now).await;
+            self.settle(now, done, |m| &mut m.choose, LONGEST_PAUSE).await;
+        }
+        if self.current.is_some() && self.poll.due <= now {
+            let done = self.watch_on(now).await;
+            self.settle(now, done, |m| &mut m.poll, SHOW_AFTER).await;
+        }
+        self.refresh_panel(now).await;
+        self.publish(now);
+
+        let mut due = self.lists.due;
+        if self.code.is_some() {
+            due = due.min(self.login.due);
+        }
+        if self.twitch.is_some() {
+            due = due.min(self.look.due);
+        }
+        if self.can_mine() {
+            due = due.min(self.choose.due);
+        }
+        if self.current.is_some() {
+            due = due.min(self.poll.due);
+        }
+        due.max(now)
+    }
+
+    fn can_mine(&self) -> bool {
+        self.twitch.is_some() && self.inventory.is_some() && !self.store.settings.paused
+    }
+
+    async fn settle(&mut self, now: i64, done: Result<i64>, job: fn(&mut Miner) -> &mut Job, most: i64) {
+        let error = match done {
+            Ok(due) => {
+                let old = job(self);
+                let shown = old.problem(now).is_some();
+                old.done(due);
+                if shown {
+                    self.store.note(now, Kind::Info, "Working again");
+                }
+                return;
+            }
+            Err(Error::Login) if self.really_signed_out().await => return self.lose_login(now),
+            Err(Error::Login) => "Twitch has a problem, trying again".to_owned(),
+            Err(Error::Net(text)) if text.contains("campaign list") => {
+                "The campaign list service does not answer, the last list is used".to_owned()
+            }
+            Err(Error::Net(_)) => "Twitch cannot be reached, trying again".to_owned(),
+            Err(Error::Busy | Error::Status(_)) => "Twitch has a problem, trying again".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        job(self).failed(now, error, most);
+        if let Some(text) = job(self).problem(now).map(str::to_owned) {
+            self.store.note(now, Kind::Problem, &text);
+        }
+    }
+
+    async fn really_signed_out(&self) -> bool {
+        match &self.twitch {
+            Some(t) => matches!(account::check(&self.http, &t.account.access_token).await, Err(Error::Login)),
+            None => false,
+        }
+    }
+
+    fn lose_login(&mut self, now: i64) {
+        self.leave_account();
+        self.signed_out = Some("Twitch ended the login. Your games stay.".into());
+        self.store.note(now, Kind::Problem, "Twitch ended the login, sign in again");
+    }
+
+    fn leave_account(&mut self) {
+        if let Err(e) = account::forget(&self.dir) {
+            println!("{e}");
+        }
+        (self.twitch, self.inventory, self.current, self.wanted) = (None, None, None, None);
+        self.look = Job::default();
+        self.choose = Job::default();
+        self.poll = Job::default();
+        self.attempts.clear();
+        self.rebuild();
+    }
+
+    async fn ask_for_login(&mut self, now: i64) -> Result<i64> {
+        let Some(code) = &self.code else {
+            return Ok(now);
+        };
+        if now >= code.expires {
+            self.code = None;
+            self.signed_out = Some("The code ran out. Get a new one.".into());
+            return Ok(now);
+        }
+        let (device_id, interval) = (code.device_id.clone(), code.device.interval);
+        match account::poll_login(&self.http, &device_id, &code.device).await {
+            Ok(None) => Ok(now + interval),
+            Ok(Some(token)) => {
+                self.code = None;
+                match self.identify(token, device_id).await {
+                    Ok(account) => self.use_account(now, account)?,
+                    Err(_) => self.signed_out = Some("Twitch did not confirm the login. Get a new code.".into()),
+                }
+                Ok(now)
+            }
+            Err(e) if e.retryable() => Err(e),
+            Err(_) => {
+                self.code = None;
+                self.signed_out = Some("This code does not work any more. Get a new one.".into());
+                Ok(now)
+            }
+        }
+    }
+
+    async fn identify(&self, token: String, device_id: String) -> Result<Account> {
+        let mut who = account::check(&self.http, &token).await;
+        for _ in 0..2 {
+            if who.as_ref().is_err_and(Error::retryable) {
+                who = account::check(&self.http, &token).await;
+            }
+        }
+        let who = who?;
+        if ![TV, ANDROID].contains(&who.client_id.as_str()) {
+            return Err(Error::User("This login belongs to a different Twitch app and cannot be used".into()));
+        }
+        Ok(Account { client_id: who.client_id, access_token: token, user_id: who.user_id, login: who.login, device_id })
+    }
+
+    fn use_account(&mut self, now: i64, account: Account) -> Result<()> {
+        if self.twitch.as_ref().is_none_or(|t| t.account.user_id != account.user_id) {
+            self.store.settings.claimed.clear();
+            self.store.save()?;
+        }
+        self.leave_account();
+        account.save(&self.dir)?;
+        self.store.note(now, Kind::Info, "Signed in to Twitch");
+        self.twitch = Some(Rc::new(Twitch::new(self.http.clone(), account)));
+        (self.code, self.offer, self.signed_out, self.checked) = (None, None, None, now);
+        Ok(())
+    }
+
+    async fn read_list(&mut self, now: i64) -> Result<i64> {
+        let list = self.list.fetch(&self.http, &self.dir).await.map_err(|e| match e {
+            Error::Net(_) => Error::Net("campaign list".into()),
+            e => e,
+        })?;
+        if let Some(list) = list {
+            self.public = list;
+            self.rebuild();
+        }
+        self.listed = now;
+        Ok(now + REFRESH)
+    }
+
+    async fn read_inventory(&mut self, now: i64) -> Result<i64> {
+        let Some(twitch) = self.twitch.clone() else {
+            return Ok(now + REFRESH);
+        };
+        if now - self.checked >= REFRESH {
+            account::check(&self.http, &twitch.account.access_token).await?;
+            self.checked = now;
+        }
+        let inventory = twitch.inventory().await?;
+        let rose = if self.inventory.is_some() { moved(&self.all, &inventory) } else { Vec::new() };
+        let claims = claimable(&inventory, now);
+        self.store.settings.claimed.retain(|_, ends| *ends > now - REMEMBER);
+        self.inventory = Some(inventory);
+        self.rebuild();
+        self.notice(now, rose);
+
+        let mut refused = false;
+        for claim in claims {
+            if self.store.settings.claimed.contains_key(&claim.drop_id) {
+                continue;
+            }
+            if twitch.claim(&claim.claim_id).await? {
+                self.store.settings.claimed.insert(claim.drop_id, claim.ends_at);
+                self.store.save()?;
+                self.store.note(now, Kind::Claimed, &format!("Claimed {} ({})", claim.name, claim.game));
+            } else {
+                refused = true;
+                let text = format!("Twitch did not hand out {} ({}) yet, trying again", claim.name, claim.game);
+                self.store.note(now, Kind::Problem, &text);
+            }
+        }
+        self.rebuild();
+
+        let open = |id: &String| {
+            let mut drops = self.all.iter().flat_map(|c| &c.drops);
+            drops.any(|d| d.id == *id && !d.claimed)
+        };
+        self.wanted = self.wanted.take().filter(open);
+        self.choose.due = now;
+        if refused || self.wanted.is_some() {
+            self.claim_fails += 1;
+            return Ok(now + (30 << self.claim_fails.min(5)).min(600));
+        }
+        self.claim_fails = 0;
+        Ok(now + REFRESH)
+    }
+
+    fn rebuild(&mut self) {
+        let empty = Inventory::default();
+        self.all = merge(self.public.clone(), self.inventory.as_ref().unwrap_or(&empty));
+        for drop in self.all.iter_mut().flat_map(|c| &mut c.drops) {
+            drop.claimed |= self.store.settings.claimed.contains_key(&drop.id);
+        }
+    }
+
+    fn notice(&mut self, now: i64, rose: Vec<String>) {
+        let counting: Vec<String> = rose.into_iter().filter(|id| self.counts(id)).collect();
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        if !counting.is_empty() {
+            current.tracker.gained();
+            current.confirmed = Some(now);
+            self.attempts.remove(&current.campaign);
+        }
+        let shown = current.shown.clone();
+        self.also = counting.into_iter().filter(|id| *id != shown).collect();
+        for id in self.also.clone() {
+            if let Some(c) = self.campaign(&id) {
+                let text = format!("Twitch also counted {}: {}", c.game.name, c.name);
+                self.store.note(now, Kind::Info, &text);
+            }
+        }
+    }
+
+    fn campaign(&self, id: &str) -> Option<&Campaign> {
+        self.all.iter().find(|c| c.id == id)
+    }
+
+    fn picked(&self, c: &Campaign) -> bool {
+        self.store.settings.games.iter().any(|g| same(g, &c.game.name))
+    }
+
+    fn counts(&self, id: &str) -> bool {
+        self.current.as_ref().is_some_and(|c| c.campaign == id) || self.campaign(id).is_some_and(|c| self.picked(c))
+    }
+
+    fn possible(&self, c: &Campaign, now: i64) -> bool {
+        c.next(now).is_some() && self.attempts.get(&c.id).is_none_or(|a| a.until <= now)
+    }
+
+    fn order(&self, now: i64) -> Vec<&Campaign> {
+        let mut order = Vec::new();
+        for game in &self.store.settings.games {
+            let mut of: Vec<&Campaign> =
+                self.all.iter().filter(|c| same(game, &c.game.name) && self.possible(c, now)).collect();
+            of.sort_by_key(|c| c.ends_at);
+            order.extend(of);
+        }
+        order
+    }
+
+    async fn choose_channel(&mut self, now: i64) -> Result<i64> {
+        let never = i64::MAX;
+        if let Some(current) = &self.current
+            && current.by_hand
+            && self.campaign(&current.campaign).is_some_and(|c| self.possible(c, now))
+        {
+            return Ok(never);
+        }
+        let mut directory = HashMap::new();
+        let order: Vec<Campaign> = self.order(now).into_iter().cloned().collect();
+        for campaign in order {
+            if self.current.as_ref().is_some_and(|c| c.campaign == campaign.id) {
+                return Ok(never);
+            }
+            if let Some((login, id)) = self.find_channel(now, &campaign, &mut directory).await? {
+                self.start(now, &campaign, login, id, false);
+                return Ok(never);
+            }
+        }
+        self.current = None;
+        Ok(now + LOOK_AGAIN)
+    }
+
+    async fn find_channel(
+        &mut self,
+        now: i64,
+        campaign: &Campaign,
+        directory: &mut HashMap<String, Vec<Channel>>,
+    ) -> Result<Option<(String, String)>> {
+        let Some(twitch) = self.twitch.clone() else {
+            return Ok(None);
+        };
+        let slug = &campaign.game.slug;
+        if !slug.is_empty() && !directory.contains_key(slug) {
+            directory.insert(slug.clone(), twitch.channels(slug).await?);
+        }
+        let all = candidates(campaign, directory.get(slug).map(Vec::as_slice).unwrap_or_default());
+        let tried = self.attempts.get(&campaign.id).map(|a| a.tried.clone()).unwrap_or_default();
+        let mut crossed_off = false;
+        let mut asked = 0;
+        for channel in &all {
+            if tried.contains(&channel.login) {
+                crossed_off = true;
+                continue;
+            }
+            if self.avoid.get(&channel.login).is_some_and(|until| *until > now) {
+                continue;
+            }
+            if asked == MOST_ASKED {
+                break;
+            }
+            asked += 1;
+            match twitch.live_game(&channel.login).await {
+                Ok(Some((id, game))) if game == campaign.game.id => {
+                    (self.panel, self.panel_at) = (all.clone(), now);
+                    return Ok(Some((channel.login.clone(), id)));
+                }
+                Err(e) if stops_everything(&e) => return Err(e),
+                _ => {}
+            }
+        }
+        if crossed_off {
+            self.set_aside(now, campaign);
+        }
+        Ok(None)
+    }
+
+    fn start(&mut self, now: i64, campaign: &Campaign, channel: String, channel_id: String, by_hand: bool) {
+        self.store.note(now, Kind::Switched, &format!("Watching {channel} for {}", campaign.game.name));
+        self.current = Some(Current {
+            campaign: campaign.id.clone(),
+            shown: campaign.id.clone(),
+            drop: String::new(),
+            stream: Watch::new(&channel),
+            channel,
+            channel_id,
+            by_hand,
+            since: now,
+            confirmed: None,
+            polls: 0,
+            tracker: Tracker::new(),
+        });
+        self.also.clear();
+        self.poll.done(now);
+    }
+
+    fn leave(&mut self, now: i64, why: &str) {
+        if let Some(current) = self.current.take() {
+            self.store.note(now, Kind::Switched, &format!("{} {why}", current.channel));
+            self.avoid.retain(|_, until| *until > now);
+            self.avoid.insert(current.channel, now + AVOID);
+        }
+        self.choose.due = now;
+    }
+
+    async fn watch_on(&mut self, now: i64) -> Result<i64> {
+        let (Some(twitch), Some(current)) = (self.twitch.clone(), &mut self.current) else {
+            return Ok(now);
+        };
+        let polled = current.stream.poll(&twitch).await;
+        current.tracker.polled(now, matches!(polled, Ok(Poll::Watched(_))));
+        match polled {
+            Ok(Poll::Ended) => {
+                self.leave(now, "went offline");
+                return Ok(now);
+            }
+            Ok(Poll::Watched(_) | Poll::Refused) => {}
+            Err(e) if stops_everything(&e) => return Err(e),
+            Err(_) => {
+                self.leave(now, "cannot be watched right now");
+                return Ok(now);
+            }
+        }
+        let turn = current.polls;
+        current.polls += 1;
+        let (login, channel_id, wanted) =
+            (current.channel.clone(), current.channel_id.clone(), current.campaign.clone());
+
+        if turn % STREAM_EVERY == STREAM_EVERY - 1 {
+            let game = self.campaign(&wanted).map(|c| c.game.id.clone());
+            match twitch.live_game(&login).await {
+                Ok(Some((_, now_playing))) if game.is_none_or(|g| g == now_playing) => {}
+                Ok(Some(_)) => {
+                    self.leave(now, "changed the game");
+                    return Ok(now);
+                }
+                Ok(None) => {
+                    self.leave(now, "went offline");
+                    return Ok(now);
+                }
+                Err(Error::Login) => return Err(Error::Login),
+                Err(_) => {}
+            }
+        }
+        if turn % COUNTER_EVERY == 0 {
+            let session = match twitch.session(&channel_id).await {
+                Ok(session) => session,
+                Err(Error::Login) => return Err(Error::Login),
+                Err(_) => None,
+            };
+            self.follow(now, session).await?;
+        }
+        Ok(now + POLL)
+    }
+
+    async fn follow(&mut self, now: i64, session: Option<Session>) -> Result<()> {
+        let session = session.and_then(|s| {
+            let campaign = self.all.iter().find(|c| c.drops.iter().any(|d| d.id == s.drop_id))?.id.clone();
+            self.counts(&campaign).then_some((campaign, s))
+        });
+        if let Some((campaign, s)) = &session {
+            self.credit(campaign, s);
+        }
+        let Some(current) = &mut self.current else {
+            return Ok(());
+        };
+        let step = current.tracker.see(session.as_ref().map(|(_, s)| s));
+        if let Some((campaign, s)) = session {
+            current.shown = campaign;
+            current.drop = s.drop_id;
+        }
+        match step {
+            Step::First | Step::Same => {}
+            Step::Gained(_) => {
+                current.confirmed = Some(now);
+                self.attempts.remove(&current.campaign);
+            }
+            Step::Full => {
+                self.wanted = Some(current.drop.clone());
+                self.look.due = now;
+            }
+            Step::Stalled => {
+                let due = self.read_inventory(now).await?;
+                self.look.done(due);
+                if self.current.as_ref().is_some_and(|c| c.tracker.stalled()) {
+                    self.give_up(now);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn credit(&mut self, campaign: &str, s: &Session) {
+        let Some(campaign) = self.all.iter_mut().find(|c| c.id == campaign) else {
+            return;
+        };
+        let claimed: Vec<String> = campaign.drops.iter().filter(|d| d.claimed).map(|d| d.id.clone()).collect();
+        let known = campaign.drops.iter().find(|d| d.id == s.drop_id).map_or(0, |d| d.minutes);
+        let gain = s.minutes.saturating_sub(known);
+        for drop in campaign.drops.iter_mut().filter(|d| !d.claimed) {
+            if drop.id == s.drop_id {
+                drop.minutes = s.minutes;
+            } else if drop.after.iter().all(|id| claimed.contains(id)) {
+                drop.minutes = (drop.minutes + gain).min(drop.required.max(drop.minutes));
+            }
+        }
+    }
+
+    fn give_up(&mut self, now: i64) {
+        let Some(current) = self.current.take() else {
+            return;
+        };
+        self.store.note(now, Kind::Info, &format!("No progress on {} for 10 minutes", current.channel));
+        let attempt = self.attempts.entry(current.campaign.clone()).or_insert_with(new_attempt);
+        attempt.tried.push(current.channel);
+        if attempt.tried.len() >= TRIES
+            && let Some(campaign) = self.campaign(&current.campaign).cloned()
+        {
+            self.set_aside(now, &campaign);
+        }
+        self.choose.due = now;
+    }
+
+    fn set_aside(&mut self, now: i64, campaign: &Campaign) {
+        let attempt = self.attempts.entry(campaign.id.clone()).or_insert_with(new_attempt);
+        let hours = attempt.pause / 3600;
+        attempt.until = now + attempt.pause;
+        attempt.pause = (attempt.pause * 2).min(ASIDE_MOST);
+        attempt.tried.clear();
+        let wait = if hours == 1 { "an hour".to_owned() } else { format!("{hours} hours") };
+        let text = format!("Twitch did not count {} ({}), trying again in {wait}", campaign.game.name, campaign.name);
+        self.store.note(now, Kind::Problem, &text);
+    }
+
+    async fn refresh_panel(&mut self, now: i64) {
+        if self.state.receiver_count() == 0 || now - self.panel_at < PANEL {
+            return;
+        }
+        let campaign = self.current.as_ref().and_then(|c| self.campaign(&c.campaign)).cloned();
+        if let (Some(twitch), Some(campaign)) = (self.twitch.clone(), campaign) {
+            self.panel_at = now;
+            if let Ok(list) = twitch.channels(&campaign.game.slug).await {
+                self.panel = candidates(&campaign, &list);
+            }
+        }
+    }
+
+    pub async fn command(&mut self, now: i64, command: Command) -> Reply {
+        match command {
+            Command::SignIn => {
+                let device_id = account::new_device_id();
+                let device = account::start_login(&self.http, &device_id).await.map_err(plain)?;
+                self.login.done(now + device.interval);
+                self.code = Some(Code { expires: now + device.lasts, device, device_id });
+                self.signed_out = None;
+            }
+            Command::SignOut => {
+                if let Some(twitch) = self.twitch.clone().filter(|t| t.account.client_id == TV) {
+                    let _ = account::revoke(&self.http, &twitch.account).await;
+                }
+                self.leave_account();
+                self.store.settings.claimed.clear();
+                self.store.save().map_err(plain)?;
+                self.store.note(now, Kind::Info, "Signed out of Twitch");
+            }
+            Command::Games { games } => {
+                let mut list: Vec<String> = Vec::new();
+                for game in games.iter().map(|g| g.trim()).filter(|g| !g.is_empty() && g.len() <= 200) {
+                    if !list.iter().any(|g| same(g, game)) && list.len() < MOST_GAMES {
+                        list.push(game.to_owned());
+                    }
+                }
+                self.store.settings.games = list;
+                self.store.save().map_err(plain)?;
+                self.choose.due = now;
+            }
+            Command::Mine { campaign } => {
+                let campaign = self.ready(&campaign, now)?;
+                self.attempts.remove(&campaign.id);
+                let found = self.find_channel(now, &campaign, &mut HashMap::new()).await.map_err(plain)?;
+                let (login, id) =
+                    found.ok_or_else(|| format!("Nobody is streaming {} with drops right now", campaign.game.name))?;
+                self.start_by_hand(now, &campaign, login, id)?;
+            }
+            Command::Switch { campaign, channel } => {
+                let campaign = self.ready(&campaign, now)?;
+                let twitch = self.twitch.clone().ok_or("Sign in to Twitch first")?;
+                let login = channel.to_lowercase();
+                let live = twitch.live_game(&login).await.map_err(plain)?;
+                let allowed = campaign.allowed.is_empty() || campaign.allowed.contains(&login);
+                match live {
+                    Some((id, game)) if game == campaign.game.id && allowed => {
+                        self.attempts.remove(&campaign.id);
+                        self.start_by_hand(now, &campaign, login, id)?;
+                    }
+                    Some(_) => return Err(format!("{login} does not give this drop right now")),
+                    None => return Err(format!("{login} is offline")),
+                }
+            }
+            Command::Pause => {
+                self.store.settings.paused = true;
+                self.store.save().map_err(plain)?;
+                self.current = None;
+                self.poll = Job::default();
+                self.store.note(now, Kind::Info, "Paused");
+            }
+            Command::Resume => self.resume(now)?,
+            Command::Refresh => {
+                if now - self.listed >= LIST_PAUSE {
+                    self.lists.due = now;
+                }
+                (self.look.due, self.choose.due) = (now, now);
+                return Ok("Reading the list again".into());
+            }
+            Command::Catalog => {
+                let all: Vec<Value> = self.all.iter().map(|c| self.view(c, now)).collect();
+                return Ok(Value::from(all).to_string());
+            }
+            Command::Token { token } => {
+                let account = self.identify(token, account::new_device_id()).await.map_err(|e| match e {
+                    Error::Login => "This login has expired. Sign in with a code instead.".into(),
+                    e => plain(e),
+                })?;
+                self.offer = Some(account);
+            }
+            Command::TakeOver => {
+                let account = self.offer.take().ok_or("Choose the cookies.jar again")?;
+                self.use_account(now, account).map_err(plain)?;
+            }
+        }
+        Ok(String::new())
+    }
+
+    fn ready(&self, campaign: &str, now: i64) -> std::result::Result<Campaign, String> {
+        let campaign = self.campaign(campaign).ok_or("This campaign is over")?;
+        if self.twitch.is_none() || self.inventory.is_none() {
+            return Err("Sign in to Twitch first".into());
+        }
+        if campaign.next(now).is_none() && campaign.linked == Some(false) {
+            return Err(format!("Link your game account for {} first", campaign.game.name));
+        }
+        if campaign.next(now).is_none() {
+            return Err(format!("There is nothing left to earn in {}", campaign.name));
+        }
+        Ok(campaign.clone())
+    }
+
+    fn start_by_hand(&mut self, now: i64, c: &Campaign, login: String, id: String) -> std::result::Result<(), String> {
+        if self.store.settings.paused {
+            self.resume(now)?;
+        }
+        self.start(now, c, login, id, true);
+        Ok(())
+    }
+
+    fn resume(&mut self, now: i64) -> std::result::Result<(), String> {
+        self.store.settings.paused = false;
+        self.store.save().map_err(plain)?;
+        self.store.note(now, Kind::Info, "Resumed");
+        self.choose.due = now;
+        Ok(())
+    }
+
+    fn problem(&self, now: i64) -> Option<&str> {
+        [&self.poll, &self.look, &self.choose, &self.login, &self.lists].into_iter().find_map(|j| j.problem(now))
+    }
+
+    fn why(&self, now: i64) -> String {
+        if self.store.settings.games.is_empty() {
+            return "Pick the games you want drops for".into();
+        }
+        if self.inventory.is_none() {
+            return "Getting ready".into();
+        }
+        let mine: Vec<&Campaign> = self.all.iter().filter(|c| self.picked(c)).collect();
+        if mine.is_empty() {
+            return "Nothing is running for your games right now".into();
+        }
+        if let Some(first) = self.order(now).first() {
+            return format!("Nobody is streaming {} with drops right now", first.game.name);
+        }
+        if let Some(c) = mine.iter().find(|c| c.next(now).is_some()) {
+            return format!("Twitch did not count {}, trying again later", c.game.name);
+        }
+        let open = |c: &&&Campaign| c.linked == Some(false) && c.drops.iter().any(|d| !d.claimed && !d.needs_sub);
+        if let Some(c) = mine.iter().find(open) {
+            return format!("Link your game account to earn {}", c.game.name);
+        }
+        "Nothing left to earn for your games right now".into()
+    }
+
+    fn view(&self, c: &Campaign, now: i64) -> Value {
+        let drops: Vec<Value> = c
+            .drops
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id, "name": d.name, "image": d.rewards.first().map_or("", |r| r.image.as_str()),
+                    "required": d.required, "minutes": d.minutes, "need": c.need(d), "claimed": d.claimed,
+                    "after": d.after, "sub": d.needs_sub, "starts": d.starts_at, "ends": d.ends_at,
+                })
+            })
+            .collect();
+        json!({
+            "id": c.id, "name": c.name, "game": c.game.name, "game_id": c.game.id, "cover": c.game.cover,
+            "starts": c.starts_at, "ends": c.ends_at, "linked": c.linked, "link_url": c.link_url,
+            "aside": self.attempts.get(&c.id).map(|a| a.until).filter(|until| *until > now), "drops": drops,
+        })
+    }
+
+    fn publish(&self, now: i64) {
+        let current = self.current.as_ref().and_then(|c| {
+            let shown = self.campaign(&c.shown)?;
+            let drop = shown.drops.iter().find(|d| d.id == c.drop && !d.claimed).or_else(|| shown.next(now));
+            Some(json!({
+                "campaign": c.shown, "drop": drop?.id, "channel": c.channel, "since": c.since,
+                "confirmed": c.confirmed, "by_hand": c.by_hand,
+            }))
+        });
+        let shown = self.current.as_ref().map(|c| c.shown.as_str());
+        let mut queue: Vec<&Campaign> = Vec::new();
+        for c in self.order(now) {
+            if Some(c.id.as_str()) != shown && !queue.iter().any(|q| q.game.id == c.game.id) {
+                queue.push(c);
+            }
+        }
+        queue.truncate(30);
+        let mining: Vec<&str> = shown.into_iter().chain(self.also.iter().map(String::as_str)).collect();
+        let mining = if current.is_some() { mining } else { Vec::new() };
+
+        let mut channels: Vec<Value> = Vec::new();
+        let mut add = |c: &Channel, of: &Campaign| {
+            if !channels.iter().any(|known| known["login"] == c.login.as_str()) {
+                let channel = json!({"login": c.login, "viewers": c.viewers, "game": of.game.name, "campaign": of.id});
+                channels.push(channel);
+            }
+        };
+        if let Some((c, of)) = self.current.as_ref().and_then(|c| Some((c, self.campaign(&c.campaign)?))) {
+            let viewers = self.panel.iter().find(|p| p.login == c.channel).map_or(0, |p| p.viewers);
+            add(&Channel { id: String::new(), login: c.channel.clone(), viewers }, of);
+            self.panel.iter().filter(|p| p.viewers > 0).take(30).for_each(|p| add(p, of));
+        }
+        for of in queue.iter().take(5) {
+            candidates(of, &[]).iter().filter(|c| c.viewers > 0).take(3).for_each(|c| add(c, of));
+        }
+
+        let shown_too =
+            mining.iter().filter_map(|id| self.campaign(id)).filter(|c| !queue.iter().any(|q| q.id == c.id));
+        let campaigns: Vec<Value> = shown_too.chain(queue.iter().copied()).map(|c| self.view(c, now)).collect();
+        let account = self.twitch.as_ref().map(|t| &t.account);
+        let idle = (account.is_some() && current.is_none() && !self.store.settings.paused)
+            .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due)}));
+        let state = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "account": account.map(|a| json!({"login": a.login, "imported": a.client_id == ANDROID})),
+            "code": self.code.as_ref().map(|c| json!({"code": c.device.user_code, "uri": c.device.uri, "expires": c.expires})),
+            "signed_out": self.signed_out,
+            "offer": self.offer.as_ref().map(|a| &a.login),
+            "paused": self.store.settings.paused,
+            "problem": self.problem(now),
+            "idle": idle,
+            "current": current,
+            "mining": mining,
+            "queue": queue.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            "campaigns": campaigns,
+            "channels": channels,
+            "games": self.store.settings.games,
+            "activity": self.store.activity,
+            "next": self.lists.due,
+        })
+        .to_string();
+        self.state.send_if_modified(|old| {
+            let changed = *old != state;
+            *old = state;
+            changed
+        });
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn plain(e: impl Into<Error>) -> String {
+    match e.into() {
+        Error::Net(_) => "Twitch cannot be reached right now".into(),
+        Error::Busy | Error::Status(_) => "Twitch has a problem right now, try again in a minute".into(),
+        e => e.to_string(),
+    }
+}
+
+fn stops_everything(e: &Error) -> bool {
+    e.retryable() || matches!(e, Error::Login | Error::Outdated(_) | Error::Io(_))
+}
+
+fn new_attempt() -> Attempt {
+    Attempt { tried: Vec::new(), until: 0, pause: ASIDE }
+}
+
+fn candidates(campaign: &Campaign, directory: &[Channel]) -> Vec<Channel> {
+    let mut all = directory.to_vec();
+    for known in &campaign.live {
+        if !all.iter().any(|c| c.login == known.login) {
+            all.push(known.clone());
+        }
+    }
+    if !campaign.allowed.is_empty() {
+        all.retain(|c| campaign.allowed.contains(&c.login));
+        for login in campaign.allowed.iter().take(10) {
+            if !all.iter().any(|c| c.login == *login) {
+                all.push(Channel { id: String::new(), login: login.clone(), viewers: 0 });
+            }
+        }
+    }
+    all.sort_by_key(|c| std::cmp::Reverse(c.viewers));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::tests::temp_dir;
+    use crate::account::{Account, TV};
+    use crate::fake::{Shared, TOKEN, World, serve};
+    use serde_json::Value;
+    use std::sync::Mutex;
+
+    const START: i64 = 1_800_000_000;
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 3600;
+
+    struct Test {
+        world: Shared,
+        miner: Miner,
+        now: i64,
+        page: watch::Receiver<String>,
+        dir: PathBuf,
+    }
+
+    impl Test {
+        async fn new(world: World, games: &[&str]) -> Test {
+            let dir = temp_dir();
+            let account = Account {
+                client_id: TV.into(),
+                access_token: TOKEN.into(),
+                user_id: "42".into(),
+                login: "someone".into(),
+                device_id: "DEVICE".into(),
+            };
+            account.save(&dir).unwrap();
+            Test::open(world, games, dir).await
+        }
+
+        async fn open(world: World, games: &[&str], dir: PathBuf) -> Test {
+            let world = Arc::new(Mutex::new(world));
+            let http = Http::fake(serve(&world).await);
+            let (state, page) = watch::channel(String::new());
+            let mut miner = Miner::new(http, &dir, state).unwrap();
+            miner.store.settings.games = games.iter().map(|g| g.to_string()).collect();
+            Test { world, miner, now: START, page, dir }
+        }
+
+        async fn run(&mut self, seconds: i64) {
+            let end = self.now + seconds;
+            let mut same = 0;
+            while self.now < end {
+                let step = (self.miner.tick(self.now).await - self.now).clamp(0, end - self.now);
+                same = if step == 0 { same + 1 } else { 0 };
+                assert!(same < 100, "never waits");
+                self.world.lock().unwrap().pass(step);
+                self.now += step;
+            }
+            self.miner.tick(self.now).await;
+        }
+
+        async fn say(&mut self, command: Command) -> Reply {
+            self.miner.command(self.now, command).await
+        }
+
+        fn state(&self) -> Value {
+            serde_json::from_str(&self.page.borrow()).unwrap()
+        }
+
+        fn watching(&self) -> String {
+            self.state()["current"]["channel"].as_str().unwrap_or("nobody").to_owned()
+        }
+
+        fn idle(&self) -> String {
+            self.state()["idle"]["text"].as_str().unwrap_or_default().to_owned()
+        }
+
+        fn noted(&self, text: &str) -> usize {
+            self.miner.store.activity.iter().filter(|e| e.text.contains(text)).count()
+        }
+
+        fn world<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
+            change(&mut self.world.lock().unwrap())
+        }
+    }
+
+    fn two_games() -> World {
+        let mut w = World::new(START);
+        w.campaign("rust", "Rust", 48, &[("r1", 15), ("r2", 30)]);
+        w.campaign("tarkov", "Tarkov", 48, &[("t1", 15)]);
+        w.channel("rust_one", "Rust");
+        w.channel("rust_two", "Rust");
+        w.channel("tarkov_one", "Tarkov");
+        w
+    }
+
+    #[tokio::test]
+    async fn mines_claims_and_goes_on_to_the_next_game() {
+        let mut t = Test::new(two_games(), &["rust", "Tarkov"]).await;
+        t.run(5 * MINUTE).await;
+        let s = t.state();
+        assert_eq!((t.watching().as_str(), s["current"]["drop"].as_str().unwrap()), ("rust_one", "r1"));
+        assert_eq!(s["queue"], serde_json::json!(["tarkov"]));
+        assert!(s["current"]["confirmed"].as_i64().unwrap() > START);
+        let drops = &s["campaigns"][0]["drops"];
+        assert_eq!(drops[0]["minutes"], drops[1]["minutes"]);
+        t.run(12 * MINUTE).await;
+        assert_eq!(t.state()["current"]["drop"], "r2");
+        t.run(16 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.run(20 * MINUTE).await;
+        let claimed = t.world(|w| w.claimed.len());
+        assert_eq!((claimed, t.noted("Claimed")), (3, 3));
+        assert_eq!(
+            (t.watching().as_str(), t.idle().as_str()),
+            ("nobody", "Nothing left to earn for your games right now")
+        );
+        let asked = t.world(|w| w.asked("video.example"));
+        t.run(HOUR).await;
+        assert_eq!(t.world(|w| w.asked("video.example")), asked);
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_remembered_after_a_restart() {
+        let mut t = Test::new(two_games(), &["Tarkov"]).await;
+        t.run(20 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("t1")));
+        let mut world = two_games();
+        world.channel("tarkov_two", "Tarkov");
+        let mut t = Test::open(world, &["Tarkov"], t.dir).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_is_replaced() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(3 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.world(|w| w.live("rust_one").on = false);
+        t.run(MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("rust_one went offline")), ("rust_two", 1));
+        t.world(|w| w.live("rust_two").game = "Chess".into());
+        t.run(6 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+        assert_eq!(t.idle(), "Nobody is streaming Rust with drops right now");
+        t.world(|w| w.live("rust_one").on = true);
+        t.run(6 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn after_three_channels_without_progress_the_campaign_is_set_aside() {
+        let mut world = two_games();
+        for n in ["a", "b", "c"] {
+            world.channel(n, "Rust");
+        }
+        world.counts = false;
+        let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
+        t.run(12 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        t.run(22 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        assert!(t.state()["campaigns"].as_array().unwrap().iter().all(|c| c["id"] != "rust"));
+        t.run(15 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.idle().contains("did not count")), ("nobody", true));
+        t.world(|w| w.counts = true);
+        t.run(50 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.run(10 * MINUTE).await;
+        assert!(t.world(|w| w.minutes["r1"]) > 5);
+        assert!(!t.miner.attempts.contains_key("rust"));
+    }
+
+    #[tokio::test]
+    async fn each_time_aside_lasts_twice_as_long() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 200, &[("r1", 15)]);
+        world.channel("only", "Rust");
+        world.counts = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(13 * MINUTE).await;
+        assert_eq!(t.miner.attempts["rust"].pause, 2 * HOUR);
+        t.run(60 * MINUTE).await;
+        assert_eq!(t.watching(), "only");
+        t.run(48 * HOUR).await;
+        assert_eq!(t.miner.attempts["rust"].pause, 24 * HOUR);
+    }
+
+    #[tokio::test]
+    async fn goes_on_after_an_outage() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(5 * MINUTE).await;
+        t.world(|w| w.down = true);
+        t.run(8 * HOUR).await;
+        assert!(t.state()["problem"].as_str().unwrap().contains("Twitch"));
+        assert!(t.miner.attempts.is_empty());
+        let before = t.world(|w| {
+            w.down = false;
+            w.minutes["r1"]
+        });
+        t.run(8 * MINUTE).await;
+        assert!(t.world(|w| w.minutes["r1"]) >= before + 6, "back within two minutes");
+        assert!(t.state()["problem"].is_null());
+    }
+
+    #[tokio::test]
+    async fn the_computer_may_sleep() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.world(|w| w.counts = false);
+        for _ in 0..20 {
+            t.run(20).await;
+            t.now += 4 * HOUR / 20;
+            t.world(|w| w.now += 4 * HOUR / 20);
+        }
+        assert!(t.miner.attempts.is_empty());
+        t.world(|w| w.counts = true);
+        t.run(5 * MINUTE).await;
+        assert!(t.world(|w| w.minutes["r1"]) >= 3);
+    }
+
+    #[tokio::test]
+    async fn a_login_that_ended_stops_mining_and_keeps_the_settings() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(5 * MINUTE).await;
+        t.world(|w| w.token_bad = true);
+        t.run(2 * MINUTE).await;
+        let s = t.state();
+        assert!(s["account"].is_null() && s["current"].is_null() && s["signed_out"].is_string());
+        assert_eq!(s["games"][0], "Rust");
+        assert!(crate::account::load(&t.dir).is_none());
+        let asked = t.world(|w| w.asked("gql"));
+        t.run(HOUR).await;
+        assert_eq!(t.world(|w| w.asked("gql")), asked);
+    }
+
+    #[tokio::test]
+    async fn one_wrong_401_does_not_sign_out() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(5 * MINUTE).await;
+        t.world(|w| w.wrong_401 = 1);
+        t.run(3 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn the_list_service_may_be_down() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.world(|w| {
+            w.list_status = 500;
+            w.minutes.insert("r1".into(), 3);
+        });
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        assert!(t.state()["problem"].as_str().unwrap().contains("campaign list"));
+    }
+
+    #[tokio::test]
+    async fn a_game_higher_in_the_list_takes_over_at_the_next_refresh() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.world(|w| {
+            w.live("rust_one").on = false;
+            w.live("rust_two").on = false;
+            w.campaigns[1].drops[0].1 = 120;
+        });
+        t.run(10 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.world(|w| w.live("rust_two").on = true);
+        t.run(25 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        assert_eq!(t.noted("Watching"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_channel_chosen_by_hand_stays_until_it_ends() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.world(|w| w.campaigns[1].drops[0].1 = 120);
+        t.run(2 * MINUTE).await;
+        let wrong = Command::Switch { campaign: "tarkov".into(), channel: "rust_two".into() };
+        assert!(t.say(wrong).await.unwrap_err().contains("rust_two"));
+        assert_eq!(t.watching(), "rust_one");
+        t.say(Command::Switch { campaign: "tarkov".into(), channel: "tarkov_one".into() }).await.unwrap();
+        t.run(65 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.world(|w| w.live("tarkov_one").on = false);
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        assert!(t.say(Command::Mine { campaign: "tarkov".into() }).await.unwrap_err().contains("Nobody"));
+        assert!(t.say(Command::Mine { campaign: "gone".into() }).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_foreign_campaign_on_the_channel_is_not_progress() {
+        let mut world = two_games();
+        world.campaign("other", "Chess", 48, &[("c1", 600)]);
+        world.live("rust_one").credits = Some("other".into());
+        world.live("rust_two").credits = Some("tarkov".into());
+        let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
+        t.run(5 * MINUTE).await;
+        assert!(t.state()["current"]["confirmed"].is_null());
+        t.run(10 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        let s = t.state();
+        assert_eq!((s["current"]["campaign"].as_str(), s["current"]["drop"].as_str()), (Some("tarkov"), Some("t1")));
+        assert!(s["current"]["confirmed"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn minutes_seen_only_in_the_inventory_are_progress() {
+        let mut world = two_games();
+        world.silent = true;
+        world.campaigns[0].drops = vec![("r1".into(), 60)];
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(70 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("r1")));
+        assert_eq!((t.noted("Watching"), t.noted("No progress")), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_inventory_that_cannot_be_read_decides_nothing() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(MINUTE).await;
+        t.world(|w| {
+            w.counts = false;
+            w.inventory_status = 500;
+        });
+        t.run(25 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("No progress")), ("rust_one", 0));
+    }
+
+    #[tokio::test]
+    async fn refused_claims_are_tried_again() {
+        let mut t = Test::new(two_games(), &["Tarkov"]).await;
+        t.world(|w| w.refuses_claims = true);
+        t.run(30 * MINUTE).await;
+        let tries = t.world(|w| w.asked("ClaimDropRewards"));
+        assert!((3..8).contains(&tries), "{tries}");
+        t.world(|w| w.refuses_claims = false);
+        t.run(11 * MINUTE).await;
+        assert_eq!(t.noted("Claimed"), 1);
+    }
+
+    #[tokio::test]
+    async fn an_inventory_that_is_a_little_late_is_read_again() {
+        let mut t = Test::new(two_games(), &["Tarkov"]).await;
+        t.world(|w| w.lags_until = START + 18 * MINUTE);
+        t.run(21 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("t1")));
+    }
+
+    #[tokio::test]
+    async fn looking_for_a_channel_asks_for_ten_at_most() {
+        let mut world = two_games();
+        world.stale = 30;
+        world.channels.clear();
+        let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.world(|w| w.asked("StreamInfoOverlay")), 20);
+    }
+
+    #[tokio::test]
+    async fn refused_segments_are_not_watching() {
+        let mut world = two_games();
+        world.live("rust_one").refuses = true;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(2 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+        assert!(t.miner.attempts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dead_stream_marked_live_is_not_asked_in_a_loop() {
+        let mut world = two_games();
+        world.live("rust_one").dead = true;
+        world.live("rust_two").dead = true;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(20 * MINUTE).await;
+        assert!(t.world(|w| w.asked("usher")) <= 10);
+        assert_eq!(t.watching(), "nobody");
+    }
+
+    #[tokio::test]
+    async fn a_campaign_for_certain_channels_only_uses_those() {
+        let mut world = two_games();
+        world.campaigns[0].allowed = vec!["rust_two".into()];
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_two");
+    }
+
+    #[tokio::test]
+    async fn an_account_that_is_not_linked_is_skipped_once_known() {
+        let mut world = two_games();
+        world.campaigns[0].linked = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(32 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+        assert_eq!(t.idle(), "Link your game account to earn Rust");
+        let refused = t.say(Command::Mine { campaign: "rust".into() }).await.unwrap_err();
+        assert!(refused.contains("Link"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn paused_asks_for_no_stream() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.say(Command::Pause).await.unwrap();
+        t.run(2 * HOUR).await;
+        assert_eq!(t.world(|w| w.asked("usher") + w.asked("video") + w.asked("PlaybackAccessToken")), 0);
+        assert!(t.state()["paused"].as_bool().unwrap());
+        t.say(Command::Resume).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.say(Command::Pause).await.unwrap();
+        t.run(0).await;
+        assert_eq!(t.watching(), "nobody");
+    }
+
+    #[tokio::test]
+    async fn games_are_changed_at_once() {
+        let mut t = Test::new(two_games(), &[]).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.idle(), "Pick the games you want drops for");
+        let games = vec![" tarkov ".into(), "TARKOV".into(), "".into(), "Rust".into()];
+        t.say(Command::Games { games }).await.unwrap();
+        t.run(30).await;
+        assert_eq!(t.state()["games"], serde_json::json!(["tarkov", "Rust"]));
+        assert_eq!(t.watching(), "tarkov_one");
+        t.say(Command::Games { games: vec!["Rust".into()] }).await.unwrap();
+        t.run(30).await;
+        assert_eq!(t.watching(), "rust_one");
+        let catalog: Value = serde_json::from_str(&t.say(Command::Catalog).await.unwrap()).unwrap();
+        assert_eq!(catalog.as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn signing_in_with_a_code() {
+        let mut t = Test::open(two_games(), &["Rust"], temp_dir()).await;
+        t.run(MINUTE).await;
+        assert!(t.state()["account"].is_null());
+        t.say(Command::SignIn).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.state()["code"]["code"], "ABCDEFGH");
+        t.world(|w| w.confirmed = true);
+        t.run(MINUTE).await;
+        let s = t.state();
+        assert!(s["code"].is_null() && s["account"]["login"] == "someone");
+        assert_eq!(t.watching(), "rust_one");
+        t.say(Command::SignOut).await.unwrap();
+        t.run(MINUTE).await;
+        assert!(t.state()["account"].is_null() && t.world(|w| w.asked("revoke")) == 1);
+    }
+
+    #[tokio::test]
+    async fn a_code_that_ran_out_is_taken_away() {
+        let mut t = Test::open(two_games(), &["Rust"], temp_dir()).await;
+        t.say(Command::SignIn).await.unwrap();
+        t.run(31 * MINUTE).await;
+        assert!(t.state()["code"].is_null() && t.state()["signed_out"].is_string());
+    }
+
+    #[tokio::test]
+    async fn taking_over_a_login_needs_a_second_yes() {
+        let mut t = Test::open(two_games(), &["Rust"], temp_dir()).await;
+        assert!(t.say(Command::TakeOver).await.is_err());
+        t.say(Command::Token { token: TOKEN.into() }).await.unwrap();
+        t.run(MINUTE).await;
+        assert!(t.state()["account"].is_null() && t.state()["offer"] == "someone");
+        assert!(crate::account::load(&t.dir).is_none());
+        t.say(Command::TakeOver).await.unwrap();
+        t.run(MINUTE).await;
+        assert!(t.state()["offer"].is_null() && t.state()["account"]["login"] == "someone");
+        t.world(|w| w.token_bad = true);
+        assert!(t.say(Command::Token { token: "old".into() }).await.unwrap_err().contains("expired"));
+    }
+
+    #[tokio::test]
+    async fn the_state_never_holds_a_token() {
+        let mut t = Test::open(two_games(), &["Rust"], temp_dir()).await;
+        t.say(Command::SignIn).await.unwrap();
+        t.run(10).await;
+        let waiting = t.page.borrow().clone();
+        t.world(|w| w.confirmed = true);
+        t.run(20 * MINUTE).await;
+        let catalog = t.say(Command::Catalog).await.unwrap();
+        let activity = std::fs::read_to_string(t.dir.join("activity.json")).unwrap();
+        for text in [waiting, t.page.borrow().clone(), catalog, activity] {
+            for secret in [TOKEN, "DEVICECODE", "SIGNATURE", "PLAYBACK", "\"42\"", "claim-"] {
+                assert!(!text.contains(secret), "{secret}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_servers_never_get_the_login() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(5 * MINUTE).await;
+        let log = t.world(|w| std::mem::take(&mut w.log));
+        assert!(log.iter().any(|(what, _)| what.starts_with("HEAD /video.example")));
+        for (what, login) in log {
+            let twitch = what.contains("gql.twitch.tv") || what.contains("id.twitch.tv");
+            assert!(twitch || !login, "{what}");
+            assert!(!what.contains("video.example") || what.contains("m3u8") || what.starts_with("HEAD"), "{what}");
+        }
+    }
+}

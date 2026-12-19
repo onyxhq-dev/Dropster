@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 
-use crate::campaign::now;
 use crate::error::{Error, Result};
 use crate::http::Http;
 
@@ -38,8 +37,8 @@ pub struct DeviceCode {
     pub device_code: String,
     pub user_code: String,
     pub uri: String,
-    pub interval: u64,
-    pub expires_at: i64,
+    pub interval: i64,
+    pub lasts: i64,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +130,7 @@ pub async fn start_login(http: &Http, device_id: &str) -> Result<DeviceCode> {
         device_code: String,
         user_code: String,
         verification_uri: String,
-        interval: u64,
+        interval: i64,
         expires_in: i64,
     }
     let (status, body) = post(http, "device", identity(TV, device_id), &[("client_id", TV), ("scopes", "")]).await?;
@@ -149,7 +148,7 @@ pub async fn start_login(http: &Http, device_id: &str) -> Result<DeviceCode> {
         user_code: a.user_code,
         uri,
         interval: a.interval.clamp(1, 60),
-        expires_at: now() + a.expires_in,
+        lasts: a.expires_in,
     })
 }
 

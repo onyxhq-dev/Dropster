@@ -1,0 +1,594 @@
+'use strict';
+// The page only shows what the miner sends. Text always goes in as text, never as HTML.
+
+const $ = id => document.getElementById(id);
+const COLORS = ['#ff5c57', '#ff9440', '#ffc83d', '#8fe36b', '#3ddc97', '#40c8ff', '#7aa2ff', '#b78cff', '#ff6fb5'];
+const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
+
+let S = null; // what the miner sent last
+let build = null; // which version of the page this is
+let skew = 0; // the miner's clock minus ours, in seconds
+let lostAt = null; // when the connection was lost, the countdown stands still meanwhile
+let allChannels = false;
+let found = {}; // what the files of the original contain
+
+const now = () => lostAt ?? Date.now() / 1000 + skew;
+
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') e.className = value;
+    else if (key === 'data') Object.assign(e.dataset, value);
+    else if (key === 'css') for (const [name, v] of Object.entries(value)) e.style.setProperty(name, v);
+    else if (key.startsWith('on')) e.addEventListener(key.slice(2), value);
+    else e.setAttribute(key, value === true ? '' : value);
+  }
+  e.append(...kids.flat(9).filter(k => k != null && k !== false && k !== ''));
+  return e;
+}
+
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
+}
+
+function picture(address, className, lazy) {
+  if (!address) return h('span', { class: className });
+  const e = h('img', { class: className, alt: '', loading: lazy && 'lazy', decoding: 'async', draggable: 'false' });
+  e.addEventListener('error', () => e.replaceWith(h('span', { class: className })), { once: true });
+  e.src = address;
+  return e;
+}
+const cover = (address, width) => (address ?? '').replace(/-\d+x\d+(?=\.\w+$)/, `-${width}x${(width * 4) / 3}`);
+
+// Only touches the page when the data changed, and keeps the keyboard where it was.
+const drawn = new Map();
+function draw(id, data, make) {
+  const box = $(id);
+  const mark = JSON.stringify(data);
+  if (drawn.get(id) === mark) return;
+  drawn.set(id, mark);
+  const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
+  box.replaceChildren(...[make()].flat(9).filter(Boolean));
+  if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+}
+
+/* ---- Time ---- */
+
+const two = n => String(n).padStart(2, '0');
+function clock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  const [hours, minutes] = [Math.floor(s / 3600), Math.floor(s / 60) % 60];
+  return hours ? `${hours}:${two(minutes)}:${two(s % 60)}` : `${minutes}:${two(s % 60)}`;
+}
+function long(seconds) {
+  const m = Math.max(1, Math.ceil(seconds / 60));
+  if (m < 60) return `${m} min`;
+  if (m < 48 * 60) return m % 60 && m < 10 * 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 60)} h`;
+  return `${Math.round(m / 1440)} days`;
+}
+const hour = at => new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+function day(at) {
+  const days = [0, 1].map(back => new Date((now() - back * 86400) * 1000).toDateString());
+  const i = days.indexOf(new Date(at * 1000).toDateString());
+  return ['Today', 'Yesterday'][i] ?? new Date(at * 1000).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// Texts that change by themselves carry what they show, `tick` writes them every second.
+const timed = (kind, value = '') => h('span', { data: { t: `${kind}:${value}` } }, timedText(kind, value));
+function timedText(kind, value) {
+  const left = value - now();
+  if (kind === 'left') return clock(secondsLeft(currentDrop()));
+  if (kind === 'need') return dropTime(value);
+  if (kind === 'clock') return clock(left);
+  if (kind === 'in') return left > 45 ? `in ${long(left)}` : 'in a moment';
+  if (kind === 'ends') return left > 0 ? `Ends in ${long(left)}` : 'Ended';
+  return watching();
+}
+
+/* ---- What is being earned ---- */
+
+const campaign = id => S.campaigns.find(c => c.id === id);
+const currentCampaign = () => S.current && campaign(S.current.campaign);
+const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);
+// Never more than one minute ahead of the last number Twitch confirmed.
+const ahead = () => (S.current?.confirmed ? Math.min(60, Math.max(0, now() - S.current.confirmed)) : 0);
+const secondsLeft = drop => (drop ? Math.max(0, drop.need * 60 - ahead()) : 0);
+const waiting = () => now() - (S.current.confirmed ?? S.current.since) > 180;
+const timedDrops = c => c.drops.filter(d => d.required > 0 && !d.sub).sort((a, b) => a.required - b.required);
+
+function watching() {
+  if (!S.current) return '';
+  if (waiting()) return `Waiting for Twitch to count this on ${S.current.channel}`;
+  if (!S.current.confirmed) return `Starting on ${S.current.channel}`;
+  return `Watching ${S.current.channel} play ${currentCampaign()?.game ?? ''}`;
+}
+function dropTime(id) {
+  for (const c of S.campaigns) {
+    const drop = c.drops.find(d => d.id === id);
+    if (!drop) continue;
+    if (drop.claimed) return 'Claimed';
+    if (drop.need === 0) return 'Claiming it now';
+    const first = c.drops.find(d => drop.after.includes(d.id) && !d.claimed);
+    if (first) return `Starts after ${first.name}`;
+    const left = drop.need * 60 - (c.id === S.current?.campaign ? ahead() : 0);
+    return now() + left > drop.ends ? 'Not enough time left' : long(left);
+  }
+  return '';
+}
+function share(c, drop, from) {
+  if (drop.claimed) return 100;
+  const minutes = drop.minutes + (c.id === S.current?.campaign ? ahead() / 60 : 0);
+  if (drop.required <= from) return minutes >= drop.required ? 100 : 0;
+  return Math.min(100, Math.max(0, ((minutes - from) / (drop.required - from)) * 100));
+}
+
+/* ---- Talking to the miner ---- */
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').textContent = ''), 5000);
+}
+async function ask(address, body, type = 'application/json') {
+  let answer;
+  try {
+    answer = await fetch(address, { method: 'POST', headers: { 'content-type': type }, body });
+  } catch {
+    throw new Error('No connection to Drop Miner');
+  }
+  if (answer.status === 401) location.reload();
+  const text = await answer.text();
+  if (!answer.ok) throw new Error(text || 'That did not work');
+  return text;
+}
+async function tell(command) {
+  try {
+    const text = await ask('/api/command', JSON.stringify(command));
+    if (text) toast(text);
+    return true;
+  } catch (e) {
+    toast(e.message);
+    return false;
+  }
+}
+const button = (text, act, className = 'act', key = text) =>
+  h('button', { type: 'button', class: className, data: { key }, onclick: act }, text);
+const link = (text, address, className = 'act') =>
+  /^https:\/\//.test(address ?? '') && h('a', { class: className, href: address, target: '_blank', rel: 'noreferrer' }, text);
+const saveGames = games => tell({ do: 'games', games });
+
+/* ---- Mining ---- */
+
+const artwork = () => (S.account && !S.paused && S.games.length && (currentCampaign() ?? campaign(S.queue[0]))?.cover) || '';
+
+function hero() {
+  const drop = currentDrop();
+  const picked = S.games.length > 0;
+  const art = artwork() && picture(cover(artwork(), 1200), 'art');
+  const problem = S.problem && h('p', { class: 'note' }, S.problem);
+  $('hero').classList.toggle('with-art', Boolean(art));
+
+  if (!S.account && S.code) {
+    return [
+      h('h1', { class: 'code' }, S.code.code),
+      h('p', { class: 'lead' }, 'Open Twitch and confirm this code. Twitch calls it a TV, that is correct.'),
+      h('p', { class: 'who' }, 'Waiting for you to confirm. The code works for ', timed('clock', S.code.expires), '.'),
+      problem,
+      h('div', { class: 'acts' }, link('Open Twitch', S.code.uri), button('New code', () => tell({ do: 'sign_in' }), 'act low')),
+    ];
+  }
+  if (!S.account) {
+    return [
+      h('h1', {}, S.signed_out ? 'Sign in again' : 'Sign in with Twitch'),
+      h('p', { class: 'lead' }, S.signed_out || 'You confirm a code on Twitch. Drop Miner never sees your password.'),
+      problem,
+      h('div', { class: 'acts' }, button('Get a code', () => tell({ do: 'sign_in' })),
+        h('a', { class: 'act low', href: '#settings' }, 'Move from TwitchDropsMiner')),
+    ];
+  }
+  if (S.paused) {
+    return [
+      h('h1', {}, 'Paused'),
+      h('p', { class: 'lead' }, 'Nothing is being watched. What you have earned so far stays on Twitch.'),
+      problem,
+      h('div', { class: 'acts' }, button('Resume', () => tell({ do: 'resume' }))),
+    ];
+  }
+  if (!drop) {
+    return [
+      art,
+      h('h1', {}, S.idle?.text ?? 'Getting ready'),
+      picked && S.idle && h('p', { class: 'lead' }, 'Looking again ', timed('in', S.idle.next), '.'),
+      problem,
+      h('div', { class: 'acts' }, h('a', { class: 'act', href: '#campaigns' }, picked ? 'Change your games' : 'Choose games'),
+        picked && button('Look now', () => tell({ do: 'refresh' }), 'act low')),
+    ];
+  }
+  return [
+    art,
+    picture(drop.image, 'pic'),
+    h('h1', { class: drop.name.length > 42 && 'long' }, drop.name),
+    h('p', { class: 'lead' }, drop.need ? [h('b', { class: 'num' }, timed('left')), " until it's yours"] : 'Full. Claiming it now.'),
+    h('p', { class: 'who', id: 'who' }, timed('watching')),
+    problem,
+    h('div', { class: 'acts' },
+      button('Switch channel', () => {
+        allChannels = true;
+        render();
+        $('channels').querySelector('.go button')?.focus();
+        $('channels').scrollIntoView({ block: 'nearest' });
+      }),
+      button('Refresh', () => tell({ do: 'refresh' }), 'act low')),
+  ];
+}
+
+function channels() {
+  const list = allChannels ? S.channels : S.channels.slice(0, 5);
+  return [
+    h('div', { class: 'head' }, h('h3', {}, 'Channels'),
+      S.channels.length > 5 && button(allChannels ? 'Show fewer' : `See all ${S.channels.length}`, () => {
+        allChannels = !allChannels;
+        render();
+      }, '', 'all')),
+    S.channels.length ? h('ul', {}, list.map(ch => {
+      const on = ch.login === S.current?.channel;
+      return h('li', { class: on ? 'ch cur' : 'ch' }, h('i'), h('div', {}, h('b', {}, ch.login), h('small', {}, ch.game)),
+        h('span', { class: 'v num' }, ch.viewers ? ch.viewers.toLocaleString('en') : ''),
+        h('span', { class: 'go' }, on ? 'Watching' : h('button', {
+          type: 'button', class: 'small', data: { key: 'ch' + ch.login }, 'aria-label': `Switch to ${ch.login}`,
+          onclick: () => tell({ do: 'switch', campaign: ch.campaign, channel: ch.login }),
+        }, 'Switch')));
+    })) : h('p', { class: 'empty' }, 'No live channels to show.'),
+  ];
+}
+
+const logLine = e => h('li', {}, h('time', {}, hour(e.at)), h('span', {}, e.text));
+
+function track(c) {
+  let from = 0;
+  const columns = [];
+  const stops = timedDrops(c).map(drop => {
+    const state = drop.claimed ? ' done' : drop.id === S.current?.drop ? ' cur' : '';
+    const stop = h('li', { class: 'stop' + state, data: { share: `${c.id}|${drop.id}|${from}` } },
+      h('u'), picture(drop.image, 'pic'), h('strong', { title: drop.name }, drop.name), h('span', { class: 'num' }, timed('need', drop.id)));
+    columns.push(`minmax(104px,${Math.max(1, drop.required - from)}fr)`);
+    from = drop.required;
+    return stop;
+  });
+  return h('ol', { class: 'track', css: { 'grid-template-columns': columns.join(' ') } }, stops);
+}
+
+function tracks() {
+  return S.mining.map(campaign).filter(Boolean).map((c, i) => h('div', {},
+    i > 0 && h('h3', {}, `Twitch also counts ${c.game}: ${c.name}`), track(c)));
+}
+
+function shelf() {
+  if (!S.account || !S.games.length) return [];
+  const cards = S.queue.map(campaign).filter(Boolean).map(c => {
+    const drops = timedDrops(c);
+    const part = drops.length ? (Math.max(...drops.map(d => (d.claimed ? d.required : d.minutes))) / drops.at(-1).required) * 100 : 0;
+    return h('button', {
+      type: 'button', class: 'card', data: { key: 'card' + c.id }, 'aria-label': `Mine ${c.game} now`, title: c.name,
+      onclick: async () => (await tell({ do: 'mine', campaign: c.id })) && scrollTo({ top: 0 }),
+    }, picture(cover(c.cover, 600), 'cover', true), h('strong', {}, c.game), timed('ends', c.ends),
+      h('div', { class: 'fill' }, h('i', { css: { '--p': Math.min(100, part).toFixed(1) + '%' } })));
+  });
+  return [h('h2', {}, 'Up next'), cards.length ? h('div', { class: 'shelf' }, cards)
+    : h('p', { class: 'empty' }, 'Nothing else to earn for your games right now. ', h('a', { class: 'small', href: '#campaigns' }, 'Add games'))];
+}
+
+/* ---- Campaigns ---- */
+
+let catalog = null;
+let catalogAt = 0; // counts up with every new list
+let catalogFor;
+
+async function loadCatalog() {
+  if (catalogFor === S.next) return;
+  catalogFor = S.next;
+  try {
+    catalog = JSON.parse(await ask('/api/command', '{"do":"catalog"}'));
+    catalogAt++;
+    render();
+  } catch (e) {
+    toast(e.message);
+    setTimeout(() => (catalogFor = undefined), 5000);
+  }
+}
+
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+const isPicked = game => S.games.some(g => same(g, game));
+const running = game => (catalog ?? S.campaigns).filter(c => same(c.game, game));
+
+function gameState(game) {
+  const list = running(game);
+  if (!list.length) return 'No campaign right now';
+  if (list.some(c => c.linked === false)) return 'Game account not linked';
+  const all = list.flatMap(timedDrops);
+  const left = all.filter(d => !d.claimed).length;
+  return left ? `${all.length - left} of ${all.length} drops earned` : 'Everything earned';
+}
+
+let dragged = null;
+function picked() {
+  const move = (from, to) => {
+    const games = [...S.games];
+    games.splice(to, 0, ...games.splice(from, 1));
+    saveGames(games);
+  };
+  const tool = (name, game, text, act, off) =>
+    h('button', { type: 'button', disabled: off, data: { key: name + game }, title: text, 'aria-label': `${text}: ${game}`, onclick: act }, icon(name));
+  const rows = S.games.map((game, i) => h('li', {
+    draggable: 'true', data: { game },
+    ondragstart: e => {
+      dragged = e.currentTarget;
+      dragged.classList.add('drag');
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    ondragover: e => {
+      e.preventDefault();
+      const row = e.currentTarget;
+      if (!dragged || row === dragged) return;
+      const { top, height } = row.getBoundingClientRect();
+      row[e.clientY < top + height / 2 ? 'before' : 'after'](dragged);
+    },
+    ondrop: e => e.preventDefault(),
+    ondragend: () => {
+      dragged.classList.remove('drag');
+      dragged = null;
+      const games = [...$('picked').querySelectorAll('li')].map(li => li.dataset.game);
+      drawn.delete('picked');
+      saveGames(games).then(ok => ok || render());
+    },
+  }, picture(cover(running(game)[0]?.cover, 150), 'cover', true), h('div', {}, h('b', {}, game), h('small', {}, gameState(game))),
+    h('div', { class: 'tools' },
+      tool('up', game, 'Move up', () => move(i, i - 1), i === 0),
+      tool('down', game, 'Move down', () => move(i, i + 1), i === S.games.length - 1),
+      tool('remove', game, 'Remove', () => saveGames(S.games.filter(g => g !== game))))));
+  return [h('h2', {}, 'Your games'), rows.length
+    ? [h('p', { class: 'dim' }, 'The first one that can be earned is mined. Drag to change the order.'), h('ul', { class: 'games' }, rows)]
+    : h('p', { class: 'empty' }, 'None yet. Add the games you want drops for from the list below.')];
+}
+
+function catalogRows() {
+  if (!catalog) return h('li', { class: 'empty' }, 'Reading the list.');
+  const words = $('search').value.trim().toLowerCase();
+  const games = new Map();
+  for (const c of catalog) games.set(c.game, [...(games.get(c.game) ?? []), c]);
+  const rows = [...games].filter(([game]) => game.toLowerCase().includes(words)).sort(([a], [b]) => a.localeCompare(b, 'en'));
+  if (!rows.length) return h('li', { class: 'empty' }, catalog.length ? 'No running campaign for this search.' : 'The list has not been read yet.');
+  return rows.map(([game, list]) => h('li', {}, picture(cover(list[0].cover, 150), 'cover', true), h('h3', {}, game),
+    isPicked(game)
+      ? button('Remove', () => saveGames(S.games.filter(g => !same(g, game))), 'small', 'toggle' + game)
+      : button('Add', () => saveGames([...S.games, game]), 'small', 'toggle' + game),
+    h('div', { class: 'camp' }, list.map(c => {
+      const drops = timedDrops(c);
+      return h('div', {},
+        h('small', {}, `${c.name}. `, timed('ends', c.ends), drops.length ? `. ${long(drops.at(-1).required * 60)} in total.` : '. Not earned by watching.'),
+        h('div', { class: 'gifts' }, drops.slice(0, 8).map(d => {
+          const pic = picture(d.image, 'pic' + (d.claimed ? ' got' : ''), true);
+          pic.title = `${d.name}, ${d.claimed ? 'claimed' : d.required + ' min'}`;
+          return pic;
+        }), drops.length > 8 && h('small', {}, `and ${drops.length - 8} more`)),
+        c.linked === false && link('Link account', c.link_url, 'small'));
+    }))));
+}
+
+/* ---- Activity and settings ---- */
+
+function events() {
+  if (!S.activity.length) return h('li', { class: 'empty' }, 'Nothing has happened yet.');
+  let last;
+  return S.activity.map(e => {
+    const title = day(e.at);
+    const head = title !== last && h('li', { class: 'day' }, title);
+    last = title;
+    return [head, h('li', { class: e.kind }, h('time', {}, hour(e.at)), h('i'), h('span', {}, e.text))];
+  });
+}
+
+async function readFiles(files) {
+  found = {};
+  for (const file of files) {
+    if (file.size > 1024 * 1024) {
+      found.error = `${file.name} is too large to be a file of TwitchDropsMiner.`;
+      continue;
+    }
+    const bytes = await file.arrayBuffer();
+    let json = null;
+    try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* an older cookies.jar */ }
+    if (Array.isArray(json?.priority)) {
+      found.games = json.priority.filter(g => typeof g === 'string');
+      found.others = (json.priority_mode?.data ?? json.priority_mode ?? 0) !== 0;
+    } else {
+      try { await ask('/api/login-file', bytes, 'application/octet-stream'); } catch (e) { found.error = `${file.name}: ${e.message}`; }
+    }
+  }
+  render();
+}
+
+function options() {
+  const games = found.games;
+  const take = list => async () => {
+    if (await saveGames(list)) delete found.games;
+    render();
+  };
+  return [
+    h('div', { class: 'block' }, h('h2', {}, 'Twitch'), S.account
+      ? [h('p', {}, 'Signed in as ', h('b', {}, S.account.login), '.', S.account.imported && ' Taken over from TwitchDropsMiner. It works until Twitch ends it, then you sign in with a code.'),
+        h('div', { class: 'acts' }, button('Sign out', () => confirm('Sign out of Twitch? Your games stay.') && tell({ do: 'sign_out' }), 'act low'))]
+      : [h('p', { class: 'dim' }, 'Not signed in.'),
+        h('div', { class: 'acts' }, button('Get a code', async () => (await tell({ do: 'sign_in' })) && (location.hash = '#mining')))]),
+    h('div', { class: 'block' }, h('h2', {}, 'Move from TwitchDropsMiner'),
+      h('p', { class: 'dim' }, 'Close the original first, both would fight over the same drops. Then choose these two files from its folder: cookies.jar for the login, settings.json for your games.'),
+      h('div', { class: 'acts' }, button('Choose files', () => {
+        const input = h('input', { type: 'file', multiple: true });
+        input.addEventListener('change', () => readFiles(input.files));
+        input.click();
+      }, 'act low')),
+      found.error && h('p', { class: 'note' }, found.error),
+      S.offer && h('div', { class: 'found' }, h('p', {}, 'This is the login of ', h('b', {}, S.offer), S.account ? `. It replaces ${S.account.login}.` : '.'),
+        h('div', { class: 'acts' }, button('Use this login', () => tell({ do: 'take_over' })))),
+      games && h('div', { class: 'found' }, games.length
+        ? [h('p', {}, `${games.length} ${games.length === 1 ? 'game' : 'games'}: ${games.join(', ')}`),
+          found.others && h('p', { class: 'dim' }, 'The original was also mining games that are not in this list. Drop Miner only mines the games in your list.'),
+          h('div', { class: 'acts' }, button(S.games.length ? 'Replace my games' : 'Use these games', take(games)),
+            S.games.length > 0 && button('Add to my games', take([...S.games, ...games.filter(g => !isPicked(g))]), 'act low'))]
+        : h('p', {}, 'The list of games in this settings.json is empty.'))),
+    h('div', { class: 'block' }, h('h2', {}, 'Mining'),
+      h('p', { class: 'dim' }, S.paused ? 'Paused, nothing is being watched.' : 'Running. Pause it when you want to watch Twitch yourself.'),
+      h('div', { class: 'acts' }, S.paused ? button('Resume', () => tell({ do: 'resume' })) : button('Pause', () => tell({ do: 'pause' }), 'act low'))),
+    h('div', { class: 'block' }, h('h2', {}, 'This page'),
+      h('p', { class: 'dim' }, `Drop Miner ${S.version}. This browser stays signed in for 30 days.`),
+      h('div', { class: 'acts' }, button('Lock this browser', async () => {
+        await ask('/api/close', '').catch(e => toast(e.message));
+        location.reload();
+      }, 'act low'))),
+  ];
+}
+
+function foot() {
+  const state = !S.account ? 'Not signed in' : S.paused ? 'Paused' : S.problem ? 'Has a problem' : 'Connected';
+  return [
+    S.account && h('p', {}, 'Next refresh ', timed('in', S.next)),
+    h('a', { class: 'me', href: '#settings', title: state }, h('u', {}, (S.account?.login ?? '?')[0]), h('b', {}, S.account?.login ?? 'Twitch'),
+      h('small', { class: state !== 'Connected' && 'off' }, state)),
+  ];
+}
+
+/* ---- Putting it on the page ---- */
+
+function page() {
+  const name = location.hash.slice(1);
+  return PAGES.includes(name) ? name : 'mining';
+}
+
+function render() {
+  if (!S) return;
+  const at = page();
+  for (const name of PAGES) $(name).hidden = name !== at;
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  const color = Number((currentCampaign() ?? campaign(S.queue[0]))?.game_id.slice(-6) ?? 5) || 5;
+  document.body.style.setProperty('--k', COLORS[color % COLORS.length]);
+  draw('foot', [S.account, S.paused, S.problem, S.next], foot);
+  // Minutes are left out here, `tick` moves them without drawing anything again.
+  const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
+  if (at === 'mining') {
+    const { campaign: id, drop, channel } = S.current ?? {};
+    draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0], hero);
+    draw('channels', [S.channels, channel, allChannels], channels);
+    draw('log', S.activity.slice(0, 3), () => S.activity.slice(0, 3).map(logLine));
+    draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
+    draw('shelf', [S.queue.map(campaign), S.games.length > 0, Boolean(S.account)], shelf);
+    $('side').hidden = !S.account || !S.games.length;
+  } else if (at === 'campaigns') {
+    loadCatalog();
+    if (!dragged) draw('picked', [S.games, catalogAt], picked);
+    draw('catalog', [S.games, catalogAt, $('search').value], catalogRows);
+  } else if (at === 'activity') {
+    draw('events', [S.activity, new Date().toDateString()], events);
+  } else {
+    draw('options', [S.account, S.offer, S.paused, S.games, found], options);
+  }
+  tick();
+}
+
+function tick() {
+  if (!S) return;
+  for (const e of document.querySelectorAll('[data-t]')) {
+    const cut = e.dataset.t.indexOf(':');
+    const text = timedText(e.dataset.t.slice(0, cut), e.dataset.t.slice(cut + 1));
+    if (e.textContent !== text) e.textContent = text;
+  }
+  for (const e of document.querySelectorAll('[data-share]')) {
+    const [id, dropId, from] = e.dataset.share.split('|');
+    const drop = campaign(id)?.drops.find(d => d.id === dropId);
+    if (drop) e.style.setProperty('--p', share(campaign(id), drop, Number(from)).toFixed(1) + '%');
+  }
+  $('who')?.classList.toggle('wait', Boolean(S.current) && waiting());
+  const level = currentDrop() ? share(currentCampaign(), currentDrop(), 0) : 0;
+  document.querySelector('.bar .brand i').style.setProperty('--lv', level.toFixed(1) + '%');
+}
+
+/* ---- Opening ---- */
+
+function gate(passwordSet) {
+  $('app').hidden = true;
+  $('gate').hidden = false;
+  const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Drop Miner'));
+  if (!passwordSet) {
+    $('gate').replaceChildren(brand, h('h1', {}, 'Set a password first'),
+      h('p', {}, 'On Unraid, click the container, choose Edit, fill in Password and press Apply. Then open this page again. Nothing is mined until then.'));
+    return;
+  }
+  const input = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', 'aria-label': 'Password', placeholder: 'Password', required: true });
+  const bad = h('p', { class: 'bad', role: 'alert' });
+  const send = async e => {
+    e.preventDefault();
+    try {
+      const body = JSON.stringify({ password: input.value });
+      const answer = await fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (answer.ok) return start();
+      bad.textContent = await answer.text();
+      input.select();
+    } catch {
+      bad.textContent = 'No connection to Drop Miner';
+    }
+  };
+  $('gate').replaceChildren(brand, h('h1', {}, 'Enter your password'),
+    h('form', { onsubmit: send }, input, h('button', { class: 'act' }, 'Open')), bad);
+  input.focus();
+}
+
+function connected(yes) {
+  lostAt = yes ? null : now();
+  $('offline').hidden = yes;
+}
+
+async function start() {
+  let hello;
+  try {
+    hello = await (await fetch('/api/hello')).json();
+  } catch {
+    connected(false);
+    setTimeout(start, 3000);
+    return;
+  }
+  if (build && build !== hello.build) return location.reload(); // the program was updated
+  build = hello.build;
+  skew = hello.now - Date.now() / 1000;
+  if (!hello.signed_in) return gate(hello.password_set);
+  const source = new EventSource('/api/state');
+  source.onmessage = e => {
+    S = JSON.parse(e.data);
+    connected(true);
+    $('gate').hidden = true;
+    $('app').hidden = false;
+    render();
+  };
+  source.onerror = () => {
+    source.close();
+    connected(false);
+    setTimeout(start, 3000);
+  };
+}
+
+addEventListener('hashchange', () => {
+  scrollTo(0, 0);
+  render();
+});
+$('search').addEventListener('input', render);
+setInterval(tick, 1000);
+start();

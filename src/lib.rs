@@ -1,8 +1,12 @@
 pub mod account;
 pub mod campaign;
 pub mod error;
+#[cfg(test)]
+mod fake;
 pub mod http;
 pub mod import;
+pub mod miner;
 pub mod progress;
+pub mod store;
 pub mod twitch;
 pub mod watch;

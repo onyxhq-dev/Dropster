@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Drop Miner</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-mining" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.600v6.800l5.400-3.400z"/></symbol>
+  <symbol id="i-campaigns" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7S10.800 3 8.400 3a2 2 0 0 0 0 4zM12 7s1.200-4 3.600-4a2 2 0 0 1 0 4z"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.600"/><circle cx="8" cy="17" r="2.600"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.500l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.500l6 6 6-6"/></symbol>
+  <symbol id="i-remove" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+</svg>
+
+<main id="gate" class="gate" hidden></main>
+
+<div id="app" class="app" hidden>
+  <aside class="bar">
+    <p class="brand"><i></i><span>Drop Miner</span></p>
+    <nav aria-label="Pages">
+      <a href="#mining"><svg><use href="#i-mining"/></svg><span>Mining</span></a>
+      <a href="#campaigns"><svg><use href="#i-campaigns"/></svg><span>Campaigns</span></a>
+      <a href="#activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
+      <a href="#settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
+    </nav>
+    <div class="foot" id="foot"></div>
+  </aside>
+  <main>
+    <p id="offline" class="strip" role="alert" hidden>No connection to Drop Miner. Trying again.</p>
+    <section id="mining" class="mining">
+      <div id="hero" class="hero"></div>
+      <div id="side" class="side">
+        <div id="channels"></div>
+        <ol id="log" class="log num"></ol>
+      </div>
+      <div id="tracks" class="tracks"></div>
+      <div id="shelf" class="shelf-box"></div>
+    </section>
+    <section id="campaigns" hidden>
+      <h1>Campaigns</h1>
+      <div id="picked"></div>
+      <div class="head"><h2>Running now</h2><input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"></div>
+      <ul id="catalog" class="catalog"></ul>
+    </section>
+    <section id="activity" hidden>
+      <h1>Activity</h1>
+      <ol id="events" class="events num"></ol>
+    </section>
+    <section id="settings" class="settings" hidden>
+      <h1>Settings</h1>
+      <div id="options"></div>
+    </section>
+  </main>
+</div>
+<p id="toast" class="toast" role="status"></p>
+</body>
+</html>

@@ -40,6 +40,10 @@ impl Tracker {
         }
     }
 
+    pub fn stalled(&self) -> bool {
+        self.idle >= STALL
+    }
+
     pub fn gained(&mut self) {
         self.idle = 0;
     }
@@ -57,7 +61,7 @@ impl Tracker {
                 };
             }
         }
-        if self.idle >= STALL { Step::Stalled } else { Step::Same }
+        if self.stalled() { Step::Stalled } else { Step::Same }
     }
 }
 
