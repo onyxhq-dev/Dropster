@@ -428,7 +428,11 @@ impl Campaign {
     }
 
     pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
-        other.ends_at < self.ends_at && self.can_wait(other, now)
+        other.first_end(now) < self.first_end(now) && self.can_wait(other, now)
+    }
+
+    fn first_end(&self, now: i64) -> i64 {
+        self.drops.iter().filter(|d| self.earnable(d, now)).map(|d| d.ends_at).min().unwrap_or(i64::MAX)
     }
 
     fn can_wait(&self, first: &Campaign, now: i64) -> bool {

@@ -23,6 +23,7 @@ let found = {};
 let served = [];
 let people = [];
 let seat = Number(sessionStorage.getItem('seat') ?? localStorage.getItem('seat')) || 1;
+sessionStorage.setItem('seat', seat);
 let source;
 let retry;
 let pending = null;
@@ -606,7 +607,8 @@ function paged(id, title, all) {
   const turn = (by, name, arrow) => h('button', {
     type: 'button', class: 'small', data: { key: id + by }, 'aria-label': name, title: name, disabled: at + by < 0 || at + by > last,
     onclick: () => {
-      turned[id] += by;
+      turned[id] = at + by;
+      $(id).querySelector('.scroll')?.scrollTo({ left: 0, behavior: 'instant' });
       render();
     },
   }, icon(arrow));

@@ -26,6 +26,7 @@ pub struct Campaign {
     pub id: String,
     pub game: String,
     pub ends: i64,
+    pub drops_end: Option<i64>,
     pub linked: bool,
     pub badges: bool,
     pub chained: bool,
@@ -101,6 +102,7 @@ impl World {
             id: id.into(),
             game: game.into(),
             ends: self.now + hours * 3600,
+            drops_end: None,
             linked: true,
             badges: false,
             chained: false,
@@ -165,7 +167,7 @@ impl World {
                 let claimed = self.claimed.contains(id);
                 let claim = (minutes >= *required && !claimed).then(|| format!("claim-{id}"));
                 let mut drop = json!({
-                    "id": id, "name": format!("Drop {id}"), "startAt": time(self.now - 86400 * 3), "endAt": time(c.ends),
+                    "id": id, "name": format!("Drop {id}"), "startAt": time(self.now - 86400 * 3), "endAt": time(c.drops_end.unwrap_or(c.ends)),
                     "requiredMinutesWatched": required, "requiredSubs": 0, "preconditionDrops": before,
                     "benefitEdges": [{"benefit": {"id": format!("reward-{id}"), "name": "x", "distributionType": if c.badges { "BADGE" } else { "DIRECT_ENTITLEMENT" },
                         "imageAssetURL": "https://static-cdn.jtvnw.net/x.png"}}],

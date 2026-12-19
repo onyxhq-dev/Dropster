@@ -2080,6 +2080,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn low_availability_gets_a_drop_that_ends_long_before_its_campaign() {
+        let mut world = World::new(START);
+        world.campaign("big", "Rust", 46, &[("b1", 420)]);
+        world.campaign("long", "Tarkov", 77, &[("l1", 30)]).drops_end = Some(START + 5 * HOUR);
+        world.channel("rust_one", "Rust");
+        world.channel("tarkov_one", "Tarkov");
+        let mut t = in_mode(world, Mode::LowAvailability).await;
+        t.run(9 * HOUR).await;
+        assert_eq!(t.world(|w| w.claimed.len()), 2);
+        assert!(t.noted("Watching") <= 3);
+    }
+
+    #[tokio::test]
     async fn the_page_goes_back_to_the_watched_campaign_when_the_other_one_is_finished() {
         let mut world = two_games();
         world.live("rust_one").credits = Some("tarkov".into());
