@@ -1,0 +1,180 @@
+{
+ "dropCampaignsInProgress": [
+  {
+   "id": "55b465d9-9e42-4720-a626-6abc6977eb24",
+   "name": "DbD: Terrifier",
+   "status": "ACTIVE",
+   "startAt": "2026-11-24T16:01:00Z",
+   "endAt": "2026-12-22T16:00:59.999Z",
+   "accountLinkURL": "https://account.bhvr.com/twitch/dbd",
+   "game": {
+    "id": "491487",
+    "name": "Dead by Daylight"
+   },
+   "self": {
+    "isAccountConnected": true
+   },
+   "allow": null,
+   "timeBasedDrops": [
+    {
+     "id": "81152deb-e784-11f1-a0e3-0a58a9feac02",
+     "name": "Season's Beatings Badge",
+     "startAt": "2026-11-24T16:01:00Z",
+     "endAt": "2026-12-22T16:00:59.999Z",
+     "requiredMinutesWatched": 60,
+     "requiredSubs": 0,
+     "preconditionDrops": null,
+     "benefitEdges": [
+      {
+       "benefit": {
+        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_BDG_05",
+        "name": "Season's Beatings Badge",
+        "distributionType": "DIRECT_ENTITLEMENT"
+       }
+      }
+     ],
+     "self": {
+      "currentMinutesWatched": 60,
+      "isClaimed": true,
+      "hasPreconditionsMet": true,
+      "dropInstanceID": null
+     }
+    },
+    {
+     "id": "8bf36fe5-e784-11f1-b626-0a58a9feac02",
+     "name": "Christmas Clown Charm",
+     "startAt": "2026-11-24T16:01:00Z",
+     "endAt": "2026-12-22T16:00:59.999Z",
+     "requiredMinutesWatched": 180,
+     "requiredSubs": 0,
+     "preconditionDrops": null,
+     "benefitEdges": [
+      {
+       "benefit": {
+        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_002",
+        "name": "Christmas Clown Charm",
+        "distributionType": "DIRECT_ENTITLEMENT"
+       }
+      }
+     ],
+     "self": {
+      "currentMinutesWatched": 75,
+      "isClaimed": false,
+      "hasPreconditionsMet": true,
+      "dropInstanceID": null
+     }
+    },
+    {
+     "id": "9ab4cc71-e784-11f1-8b10-0a58a9feac02",
+     "name": "Season's Beatings Banner",
+     "startAt": "2026-11-24T16:01:00Z",
+     "endAt": "2026-12-22T16:00:59.999Z",
+     "requiredMinutesWatched": 360,
+     "requiredSubs": 0,
+     "preconditionDrops": null,
+     "benefitEdges": [
+      {
+       "benefit": {
+        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_BNR_06",
+        "name": "Art Claus Banner",
+        "distributionType": "DIRECT_ENTITLEMENT"
+       }
+      }
+     ],
+     "self": {
+      "currentMinutesWatched": 75,
+      "isClaimed": false,
+      "hasPreconditionsMet": true,
+      "dropInstanceID": null
+     }
+    }
+   ]
+  },
+  {
+   "id": "a428375d-8a16-40d9-a016-a84441579dbb",
+   "name": "Madden 27 ZC 12/18",
+   "status": "ACTIVE",
+   "startAt": "2026-12-18T05:00:00Z",
+   "endAt": "2026-12-19T04:59:59.999Z",
+   "accountLinkURL": "https://signin.ea.com/p/thirdparty/login?client_id=twitch_client&platformId=twitch",
+   "game": {
+    "id": "670138298",
+    "name": "Madden NFL 27"
+   },
+   "self": {
+    "isAccountConnected": false
+   },
+   "allow": null,
+   "timeBasedDrops": [
+    {
+     "id": "ac87fb4c-f3fb-11f1-99cc-0a58a9feac02",
+     "name": "Madden Twitch Pack",
+     "startAt": "2026-12-18T05:00:00Z",
+     "endAt": "2026-12-19T04:59:59.999Z",
+     "requiredMinutesWatched": 15,
+     "requiredSubs": 0,
+     "preconditionDrops": null,
+     "benefitEdges": [
+      {
+       "benefit": {
+        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-Twitch-188",
+        "name": "Madden Twitch Pack",
+        "distributionType": "DIRECT_ENTITLEMENT"
+       }
+      }
+     ],
+     "self": {
+      "currentMinutesWatched": 15,
+      "isClaimed": false,
+      "hasPreconditionsMet": true,
+      "dropInstanceID": "123456789#a428375d-8a16-40d9-a016-a84441579dbb#ac87fb4c-f3fb-11f1-99cc-0a58a9feac02"
+     }
+    },
+    {
+     "id": "af3be664-f3fb-11f1-b2af-0a58a9feac02",
+     "name": "Madden Twitch Pack",
+     "startAt": "2026-12-18T05:00:00Z",
+     "endAt": "2026-12-19T04:59:59.999Z",
+     "requiredMinutesWatched": 30,
+     "requiredSubs": 0,
+     "preconditionDrops": null,
+     "benefitEdges": [
+      {
+       "benefit": {
+        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-Twitch-189",
+        "name": "Madden Twitch Pack",
+        "distributionType": "DIRECT_ENTITLEMENT"
+       }
+      }
+     ],
+     "self": {
+      "currentMinutesWatched": 15,
+      "isClaimed": false,
+      "hasPreconditionsMet": true,
+      "dropInstanceID": null
+     }
+    }
+   ]
+  }
+ ],
+ "gameEventDrops": [
+  {
+   "id": "ba943121-f28d-11f1-be25-0a58a9feac02",
+   "name": "Nemesis Car Body",
+   "lastAwardedAt": "2026-12-15T10:00:00Z",
+   "totalCount": 1
+  },
+  {
+   "id": "f1e340a8-f28d-11f1-b340-0a58a9feac02",
+   "name": "Tactical Nuke Goal Explosion",
+   "lastAwardedAt": "2026-12-01T10:00:00Z",
+   "totalCount": 1
+  },
+  {
+   "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
+   "name": "Pack",
+   "lastAwardedAt": "2026-12-18T20:00:00Z",
+   "totalCount": 9
+  }
+ ]
+}

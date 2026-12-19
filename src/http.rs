@@ -69,10 +69,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_error_never_shows_the_address() {
-        let e = Http::new()
-            .send(|c| c.get("http://127.0.0.1:1/x.m3u8?sig=SECRET&token=SECRET"))
-            .await
-            .unwrap_err();
+        let e = Http::new().send(|c| c.get("http://127.0.0.1:1/x.m3u8?sig=SECRET&token=SECRET")).await.unwrap_err();
         assert!(matches!(e, Error::Net(_)));
         for text in [format!("{e}"), format!("{e:?}")] {
             assert!(!text.contains("SECRET") && !text.contains("m3u8"), "{text}");
