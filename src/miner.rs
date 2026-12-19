@@ -122,7 +122,7 @@ struct Current {
     shown: String,
     reached: Reached,
     channel: String,
-    mode: Mode,
+    mode: Option<Mode>,
     since: i64,
     confirmed: Option<i64>,
     polls: u32,
@@ -269,6 +269,9 @@ impl Miner {
         }
         if self.can_mine() && self.choose.due <= now {
             let done = self.choose_channel(now).await;
+            if done.as_ref().is_err_and(Error::retryable) {
+                self.avoid.clear();
+            }
             self.settle(now, done, |m| &mut m.choose, SHOW_AFTER).await;
         }
         if self.current.is_some() && self.poll.due <= now {
@@ -591,6 +594,10 @@ impl Miner {
         self.store.settings.pick.as_deref() == Some(id)
     }
 
+    fn chosen_by(&self, id: &str) -> Option<Mode> {
+        (!self.by_hand(id)).then_some(self.store.settings.mode)
+    }
+
     fn picked(&self, c: &Campaign) -> bool {
         match self.store.settings.mode {
             _ if self.by_hand(&c.id) => true,
@@ -613,7 +620,7 @@ impl Miner {
 
     fn order(&self, now: i64) -> Vec<&Campaign> {
         let mut order: Vec<&Campaign> = self.all.iter().filter(|c| self.picked(c) && self.possible(c, now)).collect();
-        let running = self.current.as_ref().filter(|c| c.mode == Mode::LowAvailability);
+        let running = self.current.as_ref().filter(|c| c.mode == Some(Mode::LowAvailability));
         let current = running.and_then(|c| order.iter().find(|o| o.id == c.campaign).copied());
         let rank = |c: &Campaign| match current {
             Some(current) if c.id == current.id => 1,
@@ -634,8 +641,9 @@ impl Miner {
         let mut directory = HashMap::new();
         let order: Vec<Campaign> = self.order(now).into_iter().cloned().collect();
         for campaign in order {
+            let mode = self.chosen_by(&campaign.id);
             if let Some(current) = self.current.as_mut().filter(|c| c.campaign == campaign.id) {
-                current.mode = self.store.settings.mode;
+                current.mode = mode;
                 return Ok(never);
             }
             if let Some(login) = self.find_channel(now, &campaign, &mut directory).await? {
@@ -711,7 +719,7 @@ impl Miner {
             reached: Reached::at(now),
             stream: Watch::new(&channel),
             channel,
-            mode: self.store.settings.mode,
+            mode: self.chosen_by(&campaign.id),
             since: now,
             confirmed: None,
             polls: 0,
@@ -988,9 +996,8 @@ impl Miner {
         if self.store.settings.paused {
             self.resume(now)?;
         }
-        self.store.save().map_err(plain)?;
         self.start(now, c, login);
-        Ok(())
+        self.store.save().map_err(plain)
     }
 
     fn resume(&mut self, now: i64) -> std::result::Result<(), String> {
@@ -1009,7 +1016,7 @@ impl Miner {
 
     fn why(&self, now: i64) -> String {
         let by_list = self.store.settings.mode == Mode::PriorityList;
-        if by_list && self.store.settings.games.is_empty() {
+        if by_list && self.store.settings.games.is_empty() && self.order(now).is_empty() {
             return "Pick the games you want drops for".into();
         }
         if self.inventory.is_none() {
@@ -1588,6 +1595,65 @@ mod tests {
         assert_eq!((t.watching().as_str(), t.noted("Twitch did not count Tarkov")), ("rust_one", 1));
         t.run(3 * HOUR).await;
         assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn a_short_outage_does_not_end_a_game_picked_by_hand() {
+        for minutes in 1..=8 {
+            let mut t = Test::new(long_tarkov(), &["Rust"]).await;
+            t.world(|w| w.live("tarkov_two").on = false);
+            t.run(2 * MINUTE).await;
+            t.say(pick()).await.unwrap();
+            t.run(5 * MINUTE).await;
+            t.world(|w| w.down = true);
+            t.run(minutes * MINUTE).await;
+            t.world(|w| w.down = false);
+            t.run(30 * MINUTE).await;
+            let by_hand = t.state()["current"]["by_hand"].as_bool();
+            assert_eq!((t.watching().as_str(), by_hand), ("tarkov_one", Some(true)), "{minutes} minutes");
+        }
+    }
+
+    #[tokio::test]
+    async fn low_availability_decides_again_when_a_pick_is_given_back() {
+        let mut world = World::new(START);
+        world.campaign("tight", "Rust", 48, &[("r1", 46 * 60)]);
+        world.campaign("loose", "Tarkov", 24, &[("t1", 600)]);
+        world.channel("rust_one", "Rust");
+        world.channel("tarkov_one", "Tarkov");
+        let mut t = in_mode(world, Mode::LowAvailability).await;
+        t.run(2 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.say(Command::Mine { campaign: "loose".into() }).await.unwrap();
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.say(Command::Mode { mode: Mode::LowAvailability }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_cannot_be_saved_is_still_mined() {
+        let mut t = Test::new(long_tarkov(), &["Rust"]).await;
+        t.run(2 * MINUTE).await;
+        let file = t.dir.join("settings.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("full")).unwrap();
+        assert!(t.say(pick()).await.is_err());
+        t.run(5).await;
+        assert_eq!(t.watching(), "tarkov_one");
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_waits_is_named_also_without_a_list() {
+        let mut t = Test::new(long_tarkov(), &[]).await;
+        t.run(2 * MINUTE).await;
+        assert_eq!(t.idle(), "Pick the games you want drops for");
+        t.say(pick()).await.unwrap();
+        t.run(2 * MINUTE).await;
+        t.world(|w| (w.live("tarkov_one").on, w.live("tarkov_two").on) = (false, false));
+        t.run(20 * MINUTE).await;
+        assert_eq!(t.idle(), "Nobody is streaming Tarkov with drops right now");
     }
 
     #[tokio::test]

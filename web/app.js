@@ -217,7 +217,7 @@ function timedText(kind, value) {
 }
 
 const byList = () => S.mode === 'priority_list';
-const canMine = () => !byList() || S.games.length > 0;
+const canMine = () => !byList() || S.games.length > 0 || S.queue.length > 0 || Boolean(S.current);
 const campaign = id => S.campaigns.find(c => c.id === id);
 const currentCampaign = () => S.current && campaign(S.current.campaign);
 const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);

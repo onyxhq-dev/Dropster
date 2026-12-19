@@ -44,7 +44,7 @@ nav,.filter{-webkit-tap-highlight-color:transparent}
 #bell svg{margin:0 7.500px}
 body:has(#notices:popover-open) #bell{color:#fff;background:#17171a}
 body:has(#people:popover-open) .foot .me{background:#17171a}
-#count{margin:0 -8px 0 auto;min-width:22px;padding:0 7px;border-radius:999px;background:#ffd98a;color:#000;font-size:14px;line-height:22px;text-align:center}
+#count{position:absolute;top:6px;left:34px;min-width:18px;padding:0 5px;border-radius:999px;background:#ffd98a;color:#000;font-size:12px;line-height:18px;text-align:center}
 nav a[aria-current]{background:var(--raise);color:#fff}
 nav [aria-current] svg{color:var(--k)}
 .foot{margin-top:4px}
@@ -235,7 +235,7 @@ nav [aria-current] svg{color:var(--k)}
   .bar .brand{justify-content:center}
   nav>*{justify-content:center;padding:14px 0}
   #bell svg{margin:0}
-  #count{position:absolute;top:6px;left:calc(50% + 4px);margin:0;min-width:18px;padding:0 5px;font-size:12px;line-height:18px}
+  #count{left:calc(50% + 4px)}
   .notices,.people{left:98px}
   .foot>*{grid-template-columns:36px;justify-content:center}
   .shelf{margin-right:-24px;padding-right:24px}
@@ -277,6 +277,7 @@ nav [aria-current] svg{color:var(--k)}
   input[type=search]{max-width:none}
   .toast{bottom:104px;width:max-content}
 }
+@media (min-width:701px) and (max-height:480px){.notices{bottom:20px;max-height:calc(100vh - 40px)}}
 @media (max-width:480px){
   .catalog .cover{grid-row:1/4}
   .catalog h3{grid-column:2/-1}
