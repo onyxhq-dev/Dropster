@@ -1,4 +1,4 @@
-//! Who we are for Twitch: the stored login, signing in with a code, checking and renewing it.
+//! Who we are for Twitch: the stored login, signing in with a code, checking it.
 
 use std::fs;
 use std::io::Write;
@@ -29,18 +29,9 @@ const FILE: &str = "account.json";
 pub struct Account {
     pub client_id: String,
     pub access_token: String,
-    pub refresh_token: Option<String>,
     pub user_id: String,
     pub login: String,
     pub device_id: String,
-}
-
-#[derive(Deserialize)]
-pub struct Tokens {
-    #[serde(rename = "access_token")]
-    pub access: String,
-    #[serde(rename = "refresh_token")]
-    pub refresh: Option<String>,
 }
 
 pub struct DeviceCode {
@@ -56,7 +47,6 @@ pub struct Who {
     pub client_id: String,
     pub user_id: String,
     pub login: String,
-    pub expires_in: u64,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -90,6 +80,13 @@ pub fn load(dir: &Path) -> Option<Account> {
         let _ = fs::rename(&path, dir.join(format!("{FILE}.broken")));
     }
     account
+}
+
+pub fn forget(dir: &Path) -> Result<()> {
+    match fs::remove_file(dir.join(FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 impl Account {
@@ -157,7 +154,7 @@ pub async fn start_login(http: &Http, device_id: &str) -> Result<DeviceCode> {
 }
 
 /// `None` while the user has not confirmed the code yet.
-pub async fn poll_login(http: &Http, device_id: &str, code: &DeviceCode) -> Result<Option<Tokens>> {
+pub async fn poll_login(http: &Http, device_id: &str, code: &DeviceCode) -> Result<Option<String>> {
     let form = [
         ("client_id", TV),
         ("device_code", code.device_code.as_str()),
@@ -167,9 +164,16 @@ pub async fn poll_login(http: &Http, device_id: &str, code: &DeviceCode) -> Resu
     read_poll(status, &body)
 }
 
-fn read_poll(status: u16, body: &[u8]) -> Result<Option<Tokens>> {
+fn read_poll(status: u16, body: &[u8]) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Tokens {
+        access_token: String,
+    }
     match status {
-        200 => serde_json::from_slice(body).map(Some).map_err(|_| Error::Data("login")),
+        200 => {
+            let tokens: Tokens = serde_json::from_slice(body).map_err(|_| Error::Data("login"))?;
+            Ok(Some(tokens.access_token))
+        }
         400 if ["authorization_pending", "slow_down"].contains(&message(body).as_str()) => Ok(None),
         400 => Err(Error::Login),
         _ => Err(Error::Status(status)),
@@ -192,14 +196,11 @@ pub async fn check(http: &Http, token: &str) -> Result<Who> {
     }
 }
 
-pub async fn renew(http: &Http, account: &Account) -> Result<Tokens> {
-    let refresh = account.refresh_token.as_deref().ok_or(Error::Login)?;
-    let form = [("client_id", account.client_id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", refresh)];
-    let (status, body) = post(http, "token", identity(&account.client_id, &account.device_id), &form).await?;
-    match status {
-        200 => serde_json::from_slice(&body).map_err(|_| Error::Data("renewal")),
-        400 | 401 => Err(Error::Twitch(message(&body))),
-        _ => Err(Error::Status(status)),
+pub async fn revoke(http: &Http, account: &Account) -> Result<()> {
+    let form = [("client_id", account.client_id.as_str()), ("token", account.access_token.as_str())];
+    match post(http, "revoke", identity(&account.client_id, &account.device_id), &form).await? {
+        (200 | 400, _) => Ok(()),
+        (status, _) => Err(Error::Status(status)),
     }
 }
 
@@ -217,7 +218,6 @@ pub(crate) mod tests {
         Account {
             client_id: TV.into(),
             access_token: "a".into(),
-            refresh_token: None,
             user_id: "1".into(),
             login: "someone".into(),
             device_id: new_device_id(),
@@ -252,7 +252,6 @@ pub(crate) mod tests {
         assert!(read_poll(400, br#"{"status":400,"message":"authorization_pending"}"#).unwrap().is_none());
         assert!(matches!(read_poll(400, br#"{"message":"invalid device code"}"#), Err(Error::Login)));
         assert!(matches!(read_poll(503, b""), Err(Error::Status(503))));
-        let t = read_poll(200, br#"{"access_token":"a","refresh_token":"r"}"#).unwrap().unwrap();
-        assert_eq!((t.access.as_str(), t.refresh.as_deref()), ("a", Some("r")));
+        assert_eq!(read_poll(200, br#"{"access_token":"a","refresh_token":"r"}"#).unwrap().as_deref(), Some("a"));
     }
 }

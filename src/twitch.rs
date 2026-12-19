@@ -25,9 +25,10 @@ const PLAYBACK: Op = Op("PlaybackAccessToken", "ed230aa1e33e07eebb8928504583da78
 
 const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
-const LIST_AGE: Duration = Duration::from_secs(30 * 60);
+const LIST_FILE: &str = "campaigns.json";
+const ETAG_FILE: &str = "campaigns.etag";
 /// At most 5 requests per second.
-const PACE: Duration = Duration::from_millis(200);
+const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 
 /// Twitch's own minute counter for the drop it currently credits.
 pub struct Session {
@@ -47,12 +48,9 @@ impl Twitch {
         Twitch { http, account, next: Cell::new(None) }
     }
 
-    /// The answer as Twitch sent it, and what it means.
-    pub async fn inventory(&self) -> Result<(Value, Inventory)> {
+    pub async fn inventory(&self) -> Result<Inventory> {
         let mut answer = self.gql(&INVENTORY, json!({"fetchRewardCampaigns": false})).await?;
-        let raw = answer["data"]["currentUser"]["inventory"].take();
-        let inventory = parse_inventory(&raw)?;
-        Ok((raw, inventory))
+        parse_inventory(&answer["data"]["currentUser"]["inventory"].take())
     }
 
     pub async fn session(&self, channel_id: &str) -> Result<Option<Session>> {
@@ -61,7 +59,11 @@ impl Twitch {
 
     /// True when the drop is theirs, also if it already was.
     pub async fn claim(&self, claim_id: &str) -> Result<bool> {
-        Ok(read_claim(&self.gql(&CLAIM, json!({"input": {"dropInstanceID": claim_id}})).await?))
+        match self.gql(&CLAIM, json!({"input": {"dropInstanceID": claim_id}})).await {
+            Ok(answer) => Ok(read_claim(&answer)),
+            Err(Error::Twitch(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Live channels of a game with drops enabled.
@@ -112,23 +114,19 @@ impl Twitch {
         let token = format!("OAuth {}", self.account.access_token);
         headers.insert("authorization", token.parse().map_err(|_| Error::Login)?);
 
-        let mut waits = [5, 15, 45].into_iter();
-        let mut outdated = [5].into_iter(); // Twitch sometimes says so by mistake, once more settles it
+        let mut again = true;
         loop {
             if let Some(next) = self.next.get() {
                 sleep_until(next).await;
             }
             self.next.set(Some(Instant::now() + PACE));
-            let sent = self.http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await;
-            let answer = sent.and_then(|(status, body)| check_answer(op.0, status, &body));
-            let wait = match &answer {
-                Err(Error::Outdated(_)) => outdated.next(),
-                Err(e) if e.retryable() => waits.next(),
-                _ => None,
-            };
-            match wait {
-                Some(seconds) => sleep(Duration::from_secs(seconds)).await,
-                None => return answer,
+            let (status, answer) = self.http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await?;
+            match check_answer(op.0, status, &answer) {
+                Err(Error::Outdated(_)) if again => {
+                    again = false;
+                    sleep(PACE * 25).await;
+                }
+                answer => return answer,
             }
         }
     }
@@ -149,7 +147,8 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
             "PersistedQueryNotFound" => return Err(Error::Outdated(op)),
             m if BUSY.contains(&m) => return Err(Error::Busy),
             // One part of the answer is missing, the rest is usable.
-            "server error" if answer["data"].is_object() => {}
+            "server error" if op != INVENTORY.0 && answer["data"].is_object() => {}
+            "server error" => return Err(Error::Busy),
             m => return Err(Error::Twitch(m.to_owned())),
         }
     }
@@ -190,31 +189,36 @@ fn read_channels(answer: &Value) -> Vec<Channel> {
     edges.into_iter().flatten().filter_map(channel).collect()
 }
 
-/// The public campaign list, from the data folder when that copy is younger than 30 minutes.
-pub async fn campaigns(http: &Http, dir: &Path) -> Result<Vec<Campaign>> {
-    let path = dir.join("campaigns.json");
-    let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let stored = || parse_list(&std::fs::read(&path)?);
-    if changed.is_some_and(|t| t.elapsed().is_ok_and(|age| age < LIST_AGE))
-        && let Ok(list) = stored()
-    {
-        return Ok(list);
+pub struct List {
+    etag: Option<String>,
+}
+
+impl List {
+    pub fn load(dir: &Path) -> (List, Vec<Campaign>) {
+        let stored = std::fs::read(dir.join(LIST_FILE)).ok().and_then(|body| parse_list(&body).ok());
+        let etag = stored.is_some().then(|| std::fs::read_to_string(dir.join(ETAG_FILE)).ok()).flatten();
+        (List { etag }, stored.unwrap_or_default())
     }
-    let fresh = match http.send(|c| c.get(LIST).header("user-agent", "rust-client")).await {
-        Ok((200, body)) => parse_list(&body).map(|list| (body, list)),
-        Ok((status, _)) => Err(Error::Net(format!("the campaign list service answered with status {status}"))),
-        Err(e) => Err(e),
-    };
-    match fresh {
-        Ok((body, list)) => {
-            write_file(&path, &body)?;
-            Ok(list)
-        }
-        Err(e) => {
-            let list = stored().map_err(|_| e)?;
-            let from = changed.and_then(|t| jiff::Timestamp::try_from(t).ok());
-            println!("The campaign list is from {}, the service did not answer", from.unwrap_or_default());
-            Ok(list)
+
+    pub async fn fetch(&mut self, http: &Http, dir: &Path) -> Result<Option<Vec<Campaign>>> {
+        let make = |c: &reqwest::Client| {
+            let request = c.get(LIST).header("user-agent", "rust-client");
+            match &self.etag {
+                Some(etag) => request.header("if-none-match", etag),
+                None => request,
+            }
+        };
+        let answer = http.answer(make).await?;
+        match answer.status {
+            200 => {
+                let list = parse_list(&answer.body)?;
+                write_file(&dir.join(LIST_FILE), &answer.body)?;
+                write_file(&dir.join(ETAG_FILE), answer.etag.as_deref().unwrap_or_default().as_bytes())?;
+                self.etag = answer.etag;
+                Ok(Some(list))
+            }
+            304 => Ok(None),
+            status => Err(Error::Net(format!("the campaign list service answered with status {status}"))),
         }
     }
 }
@@ -247,7 +251,11 @@ mod tests {
             c(200, r#"{"errors":[{"message":"failed integrity check"}],"data":{}}"#),
             Err(Error::Twitch(_))
         ));
-        assert!(c(200, r#"{"errors":[{"message":"server error"}],"data":{"user":null}}"#).is_ok()); // partial answer
+        // A part of the answer is missing. An inventory like that would look like lost progress.
+        let partial = r#"{"errors":[{"message":"server error"}],"data":{"user":null}}"#;
+        assert!(check_answer("DirectoryPage_Game", 200, partial.as_bytes()).is_ok());
+        assert!(matches!(c(200, partial), Err(Error::Busy)));
+        assert!(matches!(c(200, r#"{"errors":[{"message":"server error"}]}"#), Err(Error::Busy)));
     }
 
     #[test]
@@ -268,5 +276,40 @@ mod tests {
         {"node":{"viewersCount":5,"broadcaster":null}}]}}}});
         assert_eq!(read_channels(&v).iter().map(|c| (c.login.as_str(), c.viewers)).collect::<Vec<_>>(), [("one", 678)]);
         assert!(read_channels(&json!({"data":{"game":null}})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_list_is_not_read_again() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let body = crate::campaign::tests::LIST;
+        let asked = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for answer in ["200 OK\r\netag: W/\"one\"", "304 Not Modified", "503 Busy"] {
+                let mut s = l.accept().unwrap().0;
+                let mut head = [0; 4096];
+                let n = s.read(&mut head).unwrap();
+                heads.push(String::from_utf8_lossy(&head[..n]).to_lowercase());
+                let body = if answer.starts_with("200") { body } else { b"" };
+                write!(s, "HTTP/1.1 {answer}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len()).unwrap();
+                s.write_all(body).unwrap();
+            }
+            heads
+        });
+        let dir = crate::account::tests::temp_dir();
+        let http = Http::fake(at);
+        let (mut list, old) = List::load(&dir);
+        assert!(old.is_empty());
+        assert_eq!(list.fetch(&http, &dir).await.unwrap().unwrap().len(), 9);
+        let (mut list, old) = List::load(&dir); // after a restart
+        assert_eq!(old.len(), 9);
+        assert!(list.fetch(&http, &dir).await.unwrap().is_none());
+        assert!(list.fetch(&http, &dir).await.unwrap_err().retryable());
+        let heads = asked.join().unwrap();
+        assert!(!heads[0].contains("if-none-match") && heads[1].contains("if-none-match: w/\"one\""));
+        std::fs::write(dir.join("campaigns.json"), b"half").unwrap();
+        let (list, old) = List::load(&dir); // a broken copy must not be taken for the current list
+        assert!(old.is_empty() && list.etag.is_none());
     }
 }

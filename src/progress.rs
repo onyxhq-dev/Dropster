@@ -1,5 +1,7 @@
 //! Decides whether Twitch is counting the time, only from numbers Twitch itself reports.
 
+use std::collections::HashMap;
+
 use crate::twitch::Session;
 
 /// Watched seconds without a gain after which a channel is given up.
@@ -19,8 +21,7 @@ pub enum Step {
 
 #[derive(Default)]
 pub struct Tracker {
-    /// Drop id and minutes last reported.
-    last: Option<(String, u32)>,
+    minutes: HashMap<String, u32>,
     last_poll: Option<i64>,
     /// Seconds really watched since the last gain.
     idle: i64,
@@ -39,11 +40,14 @@ impl Tracker {
         }
     }
 
+    pub fn gained(&mut self) {
+        self.idle = 0;
+    }
+
     /// Call with Twitch's counter.
     pub fn see(&mut self, session: Option<&Session>) -> Step {
         if let Some(s) = session {
-            let before = self.last.replace((s.drop_id.clone(), s.minutes));
-            let before = before.filter(|(id, _)| *id == s.drop_id).map(|(_, minutes)| minutes);
+            let before = self.minutes.insert(s.drop_id.clone(), s.minutes);
             if before.is_none_or(|minutes| s.minutes > minutes) {
                 self.idle = 0;
                 return match before {
@@ -119,5 +123,24 @@ mod tests {
         assert_eq!(t.see(Some(&s("a", 60))), Step::Same);
         watch(&mut t, 0, 620);
         assert_eq!(t.see(Some(&s("a", 60))), Step::Stalled);
+    }
+
+    #[test]
+    fn two_leftover_drops_in_turns_still_stall() {
+        let mut t = Tracker::new();
+        let mut last = Step::Same;
+        for n in 0..60 {
+            t.polled(n * 20, true);
+            last = t.see(Some(&s(if n % 2 == 0 { "a" } else { "b" }, 5)));
+        }
+        assert_eq!(last, Step::Stalled);
+    }
+
+    #[test]
+    fn progress_seen_elsewhere_starts_the_ten_minutes_again() {
+        let mut t = Tracker::new();
+        watch(&mut t, 0, 620);
+        t.gained();
+        assert_eq!(t.see(None), Step::Same);
     }
 }

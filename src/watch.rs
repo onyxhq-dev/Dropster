@@ -12,6 +12,7 @@ const USHER: &str = "https://usher.ttvnw.net/api/channel/hls";
 pub enum Poll {
     /// How many new segments were asked for.
     Watched(usize),
+    Refused,
     Ended,
 }
 
@@ -20,11 +21,12 @@ pub struct Watch {
     /// The lowest quality. Its address is signed and stops working after about 20 minutes.
     playlist: Option<String>,
     seen: Vec<String>,
+    refused: u8,
 }
 
 impl Watch {
     pub fn new(login: &str) -> Watch {
-        Watch { login: login.to_owned(), playlist: None, seen: Vec::new() }
+        Watch { login: login.to_owned(), playlist: None, seen: Vec::new(), refused: 0 }
     }
 
     pub async fn poll(&mut self, twitch: &Twitch) -> Result<Poll> {
@@ -33,22 +35,35 @@ impl Watch {
         };
         let window = segments(&media, &address);
         let mut asked = 0;
+        let mut refused = None;
         for segment in &window {
             if self.seen.contains(segment) {
                 continue;
             }
-            match request(twitch, reqwest::Method::HEAD, segment).await?.0 {
+            let status = request(twitch, reqwest::Method::HEAD, segment).await?.0;
+            match status {
                 200..=299 => asked += 1,
                 401 | 403 | 404 => {
-                    self.playlist = None; // a new address next time
+                    self.playlist = None;
+                    refused = Some(status);
                     break;
                 }
-                _ => {}
+                _ => refused = Some(status),
             }
             self.seen.push(segment.clone());
         }
         self.seen.retain(|s| window.contains(s));
-        Ok(Poll::Watched(asked))
+        match refused.filter(|_| asked == 0) {
+            None => {
+                self.refused = 0;
+                Ok(Poll::Watched(asked))
+            }
+            Some(status) if self.refused >= 2 => Err(Error::Status(status)),
+            Some(_) => {
+                self.refused += 1;
+                Ok(Poll::Refused)
+            }
+        }
     }
 
     /// Address and text of the playlist, `None` when the stream has ended.

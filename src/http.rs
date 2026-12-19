@@ -6,8 +6,11 @@ use crate::error::{Error, Result};
 
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct Http {
     client: Client,
+    #[cfg(test)]
+    fake: Option<std::net::SocketAddr>,
 }
 
 impl Default for Http {
@@ -24,13 +27,26 @@ impl Http {
             .pool_idle_timeout(Duration::from_secs(10))
             .build()
             .expect("the HTTP client has fixed settings");
-        Http { client }
+        Http {
+            client,
+            #[cfg(test)]
+            fake: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fake(at: std::net::SocketAddr) -> Http {
+        Http { fake: Some(at), ..Http::new() }
     }
 
     /// Status and body. A dropped connection is tried once more, a timeout is not.
     pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<(u16, Vec<u8>)> {
-        match fetch(make(&self.client)).await {
-            Err(Failed::Connection(e)) if !e.is_timeout() => fetch(make(&self.client)).await,
+        self.answer(make).await.map(|a| (a.status, a.body))
+    }
+
+    pub async fn answer(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<Answer> {
+        match self.fetch(make(&self.client)).await {
+            Err(Failed::Connection(e)) if !e.is_timeout() => self.fetch(make(&self.client)).await,
             done => done,
         }
         .map_err(|e| match e {
@@ -38,6 +54,34 @@ impl Http {
             Failed::TooLarge => Error::Data("answer too large"),
         })
     }
+
+    async fn fetch(&self, request: RequestBuilder) -> std::result::Result<Answer, Failed> {
+        #[cfg_attr(not(test), expect(unused_mut))]
+        let mut request = request.build()?;
+        #[cfg(test)]
+        if let Some(at) = self.fake {
+            let url = request.url();
+            let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+            let new = format!("http://{at}/{}{}{query}", url.host_str().unwrap(), url.path());
+            *request.url_mut() = new.parse().unwrap();
+        }
+        let mut response = self.client.execute(request).await?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > MAX_BODY {
+                return Err(Failed::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let etag = response.headers().get("etag").and_then(|e| e.to_str().ok()).map(str::to_owned);
+        Ok(Answer { status: response.status().as_u16(), etag, body })
+    }
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub etag: Option<String>,
+    pub body: Vec<u8>,
 }
 
 enum Failed {
@@ -49,18 +93,6 @@ impl From<reqwest::Error> for Failed {
     fn from(e: reqwest::Error) -> Self {
         Failed::Connection(e)
     }
-}
-
-async fn fetch(request: RequestBuilder) -> std::result::Result<(u16, Vec<u8>), Failed> {
-    let mut response = request.send().await?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if body.len() + chunk.len() > MAX_BODY {
-            return Err(Failed::TooLarge);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok((response.status().as_u16(), body))
 }
 
 #[cfg(test)]

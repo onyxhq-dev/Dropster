@@ -12,6 +12,7 @@ pub struct Game {
     pub id: String,
     pub name: String,
     pub slug: String,
+    pub cover: String,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,7 @@ pub struct Reward {
     pub name: String,
     /// Badges and emotes live on Twitch itself and need no linked game account.
     pub badge: bool,
+    pub image: String,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +91,8 @@ struct RawList<'a> {
 struct RawListGame<'a> {
     #[serde(borrow)]
     rewards: Vec<&'a RawValue>,
+    #[serde(rename = "gameBoxArtURL")]
+    cover: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +120,8 @@ struct RawGame {
     display_name: Option<String>,
     name: Option<String>,
     slug: Option<String>,
+    #[serde(rename = "boxArtURL")]
+    cover: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +183,8 @@ struct RawBenefit {
     id: String,
     name: Option<String>,
     distribution_type: Option<String>,
+    #[serde(rename = "imageAssetURL")]
+    image: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +202,12 @@ struct RawAward {
     id: String,
     last_awarded_at: String,
     total_count: Option<u32>,
+}
+
+const PICTURES: &str = "https://static-cdn.jtvnw.net/";
+
+fn picture(address: Option<String>) -> String {
+    address.filter(|a| a.starts_with(PICTURES)).unwrap_or_default()
 }
 
 fn seconds(time: &str) -> Option<i64> {
@@ -226,6 +240,7 @@ impl RawCampaign {
                 id: self.game.id,
                 name: self.game.display_name.or(self.game.name)?,
                 slug: self.game.slug.unwrap_or_default(),
+                cover: picture(self.game.cover),
             },
         })
     }
@@ -255,6 +270,7 @@ impl RawDrop {
                     id: e.benefit.id,
                     name: e.benefit.name.unwrap_or_default(),
                     badge: matches!(e.benefit.distribution_type.as_deref(), Some("BADGE" | "EMOTE")),
+                    image: picture(e.benefit.image),
                 })
                 .collect(),
             claimed,
@@ -269,10 +285,12 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     Ok(list
         .games
         .iter()
-        .flat_map(|g| &g.rewards)
-        .filter_map(|raw| serde_json::from_str::<RawCampaign>(raw.get()).ok())
-        .filter(|c| c.status.as_deref() == Some("ACTIVE"))
-        .filter_map(RawCampaign::read)
+        .flat_map(|g| g.rewards.iter().map(move |raw| (g, raw)))
+        .filter_map(|(g, raw)| {
+            let mut campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
+            campaign.game.cover = campaign.game.cover.or_else(|| g.cover.clone());
+            (campaign.status.as_deref() == Some("ACTIVE")).then(|| campaign.read())?
+        })
         .collect())
 }
 
@@ -370,7 +388,7 @@ impl Campaign {
     fn earnable(&self, drop: &TimedDrop, now: i64) -> bool {
         let only_badges = !drop.rewards.is_empty() && drop.rewards.iter().all(|r| r.badge);
         !drop.claimed
-            && drop.required > 0
+            && drop.minutes < drop.required
             && !drop.needs_sub
             && drop.starts_at <= now
             && now + i64::from(self.need(drop)) * 60 <= drop.ends_at
@@ -378,40 +396,38 @@ impl Campaign {
     }
 }
 
-/// The campaign to mine for a game, given by name or slug.
-pub fn pick<'a>(all: &'a [Campaign], game: &str, now: i64) -> std::result::Result<&'a Campaign, String> {
-    let wanted = game.to_lowercase();
-    let running: Vec<&Campaign> =
-        all.iter().filter(|c| c.game.name.to_lowercase() == wanted || c.game.slug == wanted).collect();
-    if let Some(best) = running.iter().filter(|c| c.next(now).is_some()).min_by_key(|c| c.ends_at) {
-        return Ok(best);
-    }
-    Err(if running.is_empty() {
-        format!("No running campaign for \"{game}\"")
-    } else if running.iter().any(|c| c.linked == Some(false)) {
-        format!("Your game account is not linked for \"{game}\"")
-    } else {
-        format!("Nothing left to earn for \"{game}\" right now")
-    })
+const CLAIM_TIME: i64 = 24 * 60 * 60;
+
+pub struct Claim {
+    pub claim_id: String,
+    pub drop_id: String,
+    pub name: String,
+    pub game: String,
+    pub ends_at: i64,
 }
 
-/// Claim id and name of every full, unclaimed drop of a campaign.
-pub fn claimable(inventory: &Inventory, campaign_id: &str) -> Vec<(String, String)> {
-    let campaigns = inventory.campaigns.iter().filter(|c| c.id == campaign_id);
-    campaigns
-        .flat_map(|c| &c.drops)
-        .filter(|d| !d.claimed && d.minutes >= d.required)
-        .filter_map(|d| Some((d.claim_id.clone()?, d.name.clone())))
+pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
+    let open = inventory.campaigns.iter().filter(|c| now < c.ends_at + CLAIM_TIME);
+    open.flat_map(|c| c.drops.iter().map(move |d| (c, d)))
+        .filter(|(_, d)| !d.claimed && d.minutes >= d.required)
+        .filter_map(|(c, d)| {
+            Some(Claim {
+                claim_id: d.claim_id.clone()?,
+                drop_id: d.id.clone(),
+                name: d.name.clone(),
+                game: c.game.name.clone(),
+                ends_at: c.ends_at,
+            })
+        })
         .collect()
 }
 
-/// Campaigns whose minutes went up between two inventories, with the largest gain of one drop.
-pub fn moved(before: &Inventory, after: &Inventory) -> Vec<(String, u32)> {
+pub fn moved(before: &Inventory, after: &Inventory) -> Vec<String> {
     let minutes = |inventory: &Inventory, drop: &str| {
         inventory.campaigns.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or(0, |d| d.minutes)
     };
-    let gain = |c: &Campaign| c.drops.iter().map(|d| d.minutes.saturating_sub(minutes(before, &d.id))).max();
-    after.campaigns.iter().filter_map(|c| Some((c.name.clone(), gain(c).filter(|g| *g > 0)?))).collect()
+    let rose = |c: &&Campaign| c.drops.iter().any(|d| d.minutes > minutes(before, &d.id));
+    after.campaigns.iter().filter(rose).map(|c| c.id.clone()).collect()
 }
 
 #[cfg(test)]
@@ -491,24 +507,43 @@ pub(crate) mod tests {
         assert_eq!(c.need(&c.drops[1]), 240);
     }
     #[test]
-    fn picks_the_earnable_campaign_however_the_game_is_typed() {
-        let a = all();
-        assert_eq!(pick(&a, "rocket league", *NOW).unwrap().name, "Drop Rush: Season 25"); // not the subscription one
-        assert_eq!(pick(&a, "rocket-league", *NOW).unwrap().name, "Drop Rush: Season 25");
-        assert_eq!(
-            pick(&a, "Madden NFL 27", *NOW).unwrap_err(),
-            "Your game account is not linked for \"Madden NFL 27\""
-        );
-        assert_eq!(pick(&a, "Tetris", *NOW).unwrap_err(), "No running campaign for \"Tetris\"");
+    fn full_drops_are_not_watched_for() {
+        let mut c = named(&parse_list(LIST).unwrap(), "DbD: Terrifier").clone();
+        c.drops[0].minutes = c.drops[0].required;
+        assert_eq!(c.next(*NOW).unwrap().id, c.drops[1].id);
+        c.drops.truncate(1);
+        assert!(c.next(*NOW).is_none());
     }
     #[test]
-    fn finds_claims_and_other_campaigns_that_moved() {
-        let before = inventory();
-        assert_eq!(claimable(&before, "a428375d-8a16-40d9-a016-a84441579dbb").len(), 1);
-        assert!(claimable(&before, "55b465d9-9e42-4720-a626-6abc6977eb24").is_empty());
-        let mut after = inventory();
-        after.campaigns[0].drops[1].minutes += 10;
+    fn claims_cover_every_campaign_until_a_day_after_its_end() {
+        let mut i = inventory();
+        let full = i.campaigns.iter().position(|c| c.name == "DbD: Terrifier").unwrap();
+        i.campaigns[full].drops[0].claimed = false;
+        i.campaigns[full].drops[0].claim_id = Some("second".into());
+        let end = i.campaigns[full].ends_at;
+        let ids = |now| claimable(&i, now).into_iter().map(|c| c.claim_id).collect::<Vec<_>>();
+        assert!(ids(end + 86_000).contains(&"second".to_string()));
+        assert!(!ids(end + 87_000).contains(&"second".to_string()));
+        assert_eq!(claimable(&inventory(), *NOW).len(), 1);
+    }
+    #[test]
+    fn finds_campaigns_that_moved() {
+        let (before, mut after) = (inventory(), inventory());
+        assert!(moved(&before, &after).is_empty());
         after.campaigns[0].drops[2].minutes += 10;
-        assert_eq!(moved(&before, &after), [("DbD: Terrifier".to_string(), 10)]);
+        assert_eq!(moved(&before, &after), [after.campaigns[0].id.clone()]);
+    }
+    #[test]
+    fn pictures_only_come_from_twitch() {
+        let l = parse_list(LIST).unwrap();
+        assert!(l.iter().all(|c| c.game.cover.starts_with("https://static-cdn.jtvnw.net/ttv-boxart/")));
+        assert!(l.iter().flat_map(|c| &c.drops).flat_map(|d| &d.rewards).all(|r| r.image.starts_with(PICTURES)));
+        for other in [
+            "http://static-cdn.jtvnw.net/a.png",
+            "https://evil.example/a.png",
+            "https://static-cdn.jtvnw.net.evil.example/",
+        ] {
+            assert_eq!(picture(Some(other.into())), "");
+        }
     }
 }
