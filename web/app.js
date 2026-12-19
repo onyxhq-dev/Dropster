@@ -57,6 +57,7 @@ function draw(id, data, make) {
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
 
 /* ---- Time ---- */
@@ -259,7 +260,7 @@ function track(c) {
     const state = drop.claimed ? ' done' : drop.id === S.current?.drop ? ' cur' : '';
     const stop = h('li', { class: 'stop' + state, data: { share: `${c.id}|${drop.id}|${from}` } },
       h('u'), picture(drop.image, 'pic'), h('strong', { title: drop.name }, drop.name), h('span', { class: 'num' }, timed('need', drop.id)));
-    columns.push(`minmax(104px,${Math.max(1, drop.required - from)}fr)`);
+    columns.push(`minmax(116px,${Math.max(1, drop.required - from)}fr)`);
     from = drop.required;
     return stop;
   });
@@ -475,7 +476,7 @@ function page() {
 function render() {
   if (!S) return;
   const at = page();
-  for (const name of PAGES) $(name).hidden = name !== at;
+  for (const name of PAGES) $('page-' + name).hidden = name !== at;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
