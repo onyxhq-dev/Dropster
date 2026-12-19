@@ -164,15 +164,15 @@ nav [aria-current] svg{color:var(--k)}
 .gifts .got{outline:2px solid #6fe6a8;outline-offset:-2px}
 
 .both{display:grid;grid-template-columns:minmax(0,1.600fr) minmax(0,1fr);gap:36px 56px;margin-top:28px;align-items:start}
-.drops{display:grid;grid-template-columns:repeat(5,minmax(0,260px));gap:26px 16px;margin-top:18px}
+.drops{display:grid;grid-template-columns:repeat(7,minmax(0,190px));gap:22px 14px;margin-top:18px}
 .turn{display:flex;align-items:center;gap:10px;min-height:34px}
 .turn h2{flex:1}
 .turn span{color:var(--dim)}
 .turn button{padding:7px 12px}
 .turn svg{display:block;width:18px;height:18px;transform:rotate(-90deg)}
-.drops .pic{width:100%;aspect-ratio:1;border-radius:16px;margin-bottom:11px}
-.drops strong{font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.drops small{display:block;font-size:14px;line-height:1.4;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drops .pic{width:100%;aspect-ratio:1;border-radius:13px;margin-bottom:8px}
+.drops strong{font-size:14px;font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.drops small{display:block;font-size:13px;line-height:1.4;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .events .day{font-weight:700;padding:22px 0 8px}
 .events .day:first-child{padding-top:16px}
 .events li:not(.day){display:grid;grid-template-columns:52px 10px minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid var(--line);align-items:baseline}
@@ -211,6 +211,7 @@ h1+.block{border-top:0}
   #options .block:first-child{border-top:0}
 }
 @media (max-width:1500px){
+  .drops{grid-template-columns:repeat(5,minmax(0,1fr))}
   .mining{--list:336px;grid-template-columns:minmax(0,1fr);grid-template-areas:"hero" "tracks" "side" "shelf"}
 }
 @media (min-width:901px) and (max-width:1500px){

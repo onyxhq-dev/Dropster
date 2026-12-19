@@ -18,7 +18,7 @@ let filter = 'linked';
 let found = {};
 let served = [];
 let people = [];
-let seat = Number(localStorage.getItem('seat')) || 1;
+let seat = Number(sessionStorage.getItem('seat') ?? localStorage.getItem('seat')) || 1;
 let source;
 let retry;
 let pending = null;
@@ -94,6 +94,7 @@ function tone(c) {
       tones.set(address, strongest(img));
       render();
     };
+    img.onerror = () => setTimeout(() => tones.delete(address), 60000);
     img.src = address;
   }
   return tones.get(address) ?? PLAIN;
@@ -200,9 +201,9 @@ async function ask(address, body, type = 'application/json') {
   if (!answer.ok) throw new Error(text || 'That did not work');
   return text;
 }
-async function tell(command) {
+async function tell(command, of = seat) {
   try {
-    const text = await ask(`/api/command/${seat}`, JSON.stringify(command));
+    const text = await ask(`/api/command/${of}`, JSON.stringify(command));
     if (text) toast(text);
     return true;
   } catch (e) {
@@ -531,11 +532,11 @@ function catalogRows() {
   });
 }
 
-const PAGE = 25;
+const PAGE = { claimed: 35, events: 20 };
 let turned = {};
 
 function paged(id, title, all) {
-  const last = Math.max(0, Math.ceil(all.length / PAGE) - 1);
+  const last = Math.max(0, Math.ceil(all.length / PAGE[id]) - 1);
   const at = (turned[id] = Math.min(turned[id] ?? 0, last));
   const turn = (by, name, arrow) => h('button', {
     type: 'button', class: 'small', data: { key: id + by }, 'aria-label': name, title: name, disabled: at + by < 0 || at + by > last,
@@ -546,7 +547,7 @@ function paged(id, title, all) {
   }, icon(arrow));
   const head = h('div', { class: 'turn' }, h('h2', {}, title),
     last > 0 && [turn(-1, 'Newer', 'up'), h('span', { class: 'num' }, `${at + 1} of ${last + 1}`), turn(1, 'Older', 'down')]);
-  return [head, all.slice(at * PAGE, (at + 1) * PAGE)];
+  return [head, all.slice(at * PAGE[id], (at + 1) * PAGE[id])];
 }
 
 function claimed() {
@@ -576,10 +577,17 @@ function events() {
   return [head, h('ol', { class: 'num' }, lines)];
 }
 
+const name = () => S.account?.login ?? people.find(p => p.id === seat)?.login;
+
+function keep(id) {
+  seat = id;
+  sessionStorage.setItem('seat', id);
+  localStorage.setItem('seat', id);
+}
+
 function go(id) {
   shut('people');
-  seat = id;
-  localStorage.setItem('seat', id);
+  keep(id);
   source?.close();
   clearTimeout(retry);
   [S, catalog, catalogFor, pending, found, turned] = [null, null, undefined, null, {}, {}];
@@ -590,20 +598,22 @@ function go(id) {
 
 async function add() {
   try {
-    go(Number(await ask('/api/add', '')));
+    const id = Number(await ask('/api/add', ''));
+    await ask(`/api/command/${id}`, JSON.stringify({ do: 'sign_in' }));
+    go(id);
+    location.hash = '#mining';
   } catch (e) {
+    shut('people');
     toast(e.message);
-    return;
   }
-  location.hash = '#mining';
-  await tell({ do: 'sign_in' });
 }
 
 async function leave() {
-  const own = S.account?.login;
-  if (own && !confirm(seat === 1 ? `Sign out ${own}? The games you picked stay.` : `Sign out ${own}? The games you picked for this account and its activity are removed here.`)) return;
-  const other = people.find(p => p.id !== seat && p.login);
-  if (await tell({ do: 'sign_out' }) && (other || seat !== 1)) go(other?.id ?? 1);
+  const [of, own] = [seat, name()];
+  shut('people');
+  if (own && !confirm(of === 1 ? `Sign out ${own}? The games you picked stay.` : `Sign out ${own}? The games you picked for this account and its activity are removed here.`)) return;
+  const other = people.find(p => p.id !== of && p.login);
+  if (await tell({ do: 'sign_out' }, of) && seat === of && (other || of !== 1)) go(other?.id ?? 1);
 }
 
 const item = (name, text, act) => h('button', { type: 'button', class: 'item', data: { key: name }, onclick: act }, icon(name), text);
@@ -613,26 +623,27 @@ function accounts() {
     h('ul', { class: 'crew' }, list.map(p => h('li', {}, h('button', {
       type: 'button', class: 'me', 'aria-current': p.id === seat && 'true', data: { key: 'seat' + p.id }, onclick: () => (p.id === seat ? shut('people') : go(p.id)),
     }, h('u', {}, (p.login ?? '?')[0]), h('b', {}, p.login ?? 'New account'), h('small', {}, p.text))))),
-    h('div', { class: 'items' }, S.account && item('add', 'Add account', add),
-      S.account ? item('leave', `Sign out ${S.account.login}`, leave) : seat !== 1 && item('leave', 'Remove this account', leave)),
+    h('div', { class: 'items' }, name() && item('add', 'Add account', add),
+      name() ? item('leave', `Sign out ${name()}`, leave) : seat !== 1 && item('leave', 'Remove this account', leave)),
   ];
 }
 
 async function readFiles(files) {
-  found = {};
+  const of = seat;
+  const mine = (found = {});
   for (const file of files) {
     if (file.size > 1024 * 1024) {
-      found.error = `${file.name} is too large to be a file of TwitchDropsMiner.`;
+      mine.error = `${file.name} is too large to be a file of TwitchDropsMiner.`;
       continue;
     }
     const bytes = await file.arrayBuffer();
     let json = null;
     try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
     if (Array.isArray(json?.priority)) {
-      found.games = json.priority.filter(g => typeof g === 'string');
-      found.mode = ['priority_list', 'ending_soonest', 'low_availability'][json.priority_mode?.data ?? json.priority_mode ?? 0];
+      mine.games = json.priority.filter(g => typeof g === 'string');
+      mine.mode = ['priority_list', 'ending_soonest', 'low_availability'][json.priority_mode?.data ?? json.priority_mode ?? 0];
     } else {
-      try { await ask(`/api/login-file/${seat}`, bytes, 'application/octet-stream'); } catch (e) { found.error = `${file.name}: ${e.message}`; }
+      try { await ask(`/api/login-file/${of}`, bytes, 'application/octet-stream'); } catch (e) { mine.error = `${file.name}: ${e.message}`; }
     }
   }
   render();
@@ -641,7 +652,8 @@ async function readFiles(files) {
 function options() {
   const games = found.games;
   const take = list => async () => {
-    if ((await saveGames(list)) && (!found.mode || (await tell({ do: 'mode', mode: found.mode })))) delete found.games;
+    const [of, mine] = [seat, found];
+    if ((await saveGames(list)) && (!mine.mode || (await tell({ do: 'mode', mode: mine.mode }, of)))) delete mine.games;
     render();
   };
   return [
@@ -683,7 +695,7 @@ function foot() {
   return [
     S.account && h('button', { type: 'button', class: 'again', title: 'Refresh', data: { key: 'again' }, onclick: () => tell({ do: 'refresh' }) },
       icon('refresh'), h('b', {}, 'Refresh'), h('small', {}, 'Next ', timed('in', S.next))),
-    h('button', { type: 'button', class: 'me', title: 'Accounts', popovertarget: 'people', data: { key: 'me' } }, h('u', {}, (S.account?.login ?? '?')[0]), h('b', {}, S.account?.login ?? 'Twitch'),
+    h('button', { type: 'button', class: 'me', title: 'Accounts', popovertarget: 'people', data: { key: 'me' } }, h('u', {}, (name() ?? '?')[0]), h('b', {}, name() ?? 'Twitch'),
       h('small', { class: state !== 'Connected' && 'off' }, state)),
   ];
 }
@@ -703,9 +715,9 @@ function render() {
   }
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
   draw('notices', S.held, notices);
-  draw('people', [people, seat, S.account], accounts);
+  draw('people', [people, seat, name()], accounts);
   bell();
-  draw('foot', [S.account, S.paused, S.problem, S.next], foot);
+  draw('foot', [S.account, name(), S.paused, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
@@ -807,7 +819,7 @@ async function start() {
   });
   source.onmessage = e => {
     S = JSON.parse(e.data);
-    if (S.seat !== seat) localStorage.setItem('seat', (seat = S.seat));
+    if (S.seat !== seat) keep(S.seat);
     served = S.games;
     S.games = pending ?? served;
     connected(true);
