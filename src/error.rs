@@ -14,7 +14,7 @@ pub enum Error {
     Data(&'static str),
     Io(String),
     /// Something the person has to do, shown as it is.
-    User(&'static str),
+    User(String),
 }
 
 impl Error {
