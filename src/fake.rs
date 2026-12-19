@@ -50,7 +50,8 @@ pub struct World {
     pub refuses_claims: bool,
     pub claim_error: bool,
     pub links_status: u16,
-    pub links_error: bool,
+    pub links_error: &'static str,
+    pub stale_list: bool,
     pub unlisted: bool,
     pub directory_error: &'static str,
     pub empty_list: bool,
@@ -174,7 +175,7 @@ impl World {
             "timeBasedDrops": drops,
             "liveChannels": (0..self.stale).map(|n| json!({"id": n.to_string(), "login": format!("stale{n}"), "viewers": 5000,
                 "gameId": format!("id-{}", c.game), "dropsEnabled": true}))
-                .chain(self.channels.iter().filter(|l| !self.unlisted && l.on && l.game == c.game).map(|l| json!({"id": format!("ch-{}", l.login),
+                .chain(self.channels.iter().filter(|l| !self.unlisted && (l.on || self.stale_list) && l.game == c.game).map(|l| json!({"id": format!("ch-{}", l.login),
                     "login": l.login, "viewers": 1, "gameId": format!("id-{}", c.game), "dropsEnabled": true})))
                 .collect::<Vec<_>>(),
         });
@@ -294,8 +295,13 @@ impl World {
                     return (401, String::new());
                 }
                 let directory = name == "DirectoryPage_Game" && operation["variables"]["slug"] == self.directory_error;
-                if name == "Links" && self.links_error {
-                    return ok(json!({"errors": [{"message": "not allowed"}]}));
+                if name == "Links" && !self.links_error.is_empty() {
+                    let data = match self.links_error {
+                        "service error" => self.gql(&operation).unwrap(),
+                        "server error" => json!({ "users": null }),
+                        _ => Value::Null,
+                    };
+                    return ok(json!({"errors": [{"message": self.links_error, "path": ["users", 0]}], "data": data}));
                 }
                 if directory || (name == "DropsPage_ClaimDropRewards" && self.claim_error) {
                     return ok(json!({"errors": [{"message": "PersistedQueryNotFound"}]}));

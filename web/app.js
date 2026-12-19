@@ -14,7 +14,6 @@ let S = null;
 let build = null;
 let skew = 0;
 let lostAt = null;
-let allChannels = false;
 let filter = 'linked';
 let found = {};
 
@@ -60,10 +59,10 @@ function draw(id, data, make) {
   if (drawn.get(id) === mark) return;
   drawn.set(id, mark);
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
-  const scrolled = box.querySelector('.shelf')?.scrollLeft;
+  const { scrollLeft: left, scrollTop: top } = box.querySelector('.scroll') ?? {};
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
-  if (scrolled) box.querySelector('.shelf')?.scrollTo({ left: scrolled, behavior: 'instant' });
+  if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
 
@@ -221,26 +220,14 @@ function hero() {
     h('p', { class: 'lead' }, drop.need ? [h('b', { class: 'num' }, timed('left')), timed('yours')] : 'Full. Claiming it now.'),
     h('p', { class: 'who', id: 'who' }, timed('watching')),
     problem,
-    h('div', { class: 'acts' },
-      button('Switch channel', () => {
-        allChannels = true;
-        render();
-        $('channels').querySelector('.go button')?.focus();
-        $('channels').scrollIntoView({ block: 'nearest' });
-      }),
-      button('Refresh', () => tell({ do: 'refresh' }), 'act low phone')),
+    h('div', { class: 'acts phone' }, button('Refresh', () => tell({ do: 'refresh' }), 'act low')),
   ];
 }
 
 function channels() {
-  const list = allChannels ? S.channels : S.channels.slice(0, 5);
   return [
-    h('div', { class: 'head' }, h('h3', {}, 'Channels'),
-      S.channels.length > 5 && button(allChannels ? 'Show fewer' : `See all ${S.channels.length}`, () => {
-        allChannels = !allChannels;
-        render();
-      }, '', 'all')),
-    S.channels.length ? h('ul', {}, list.map(ch => {
+    h('h3', {}, 'Channels'),
+    S.channels.length ? h('ul', { class: 'scroll' }, S.channels.map(ch => {
       const on = ch.login === S.current?.channel;
       return h('li', { class: on ? 'ch cur' : 'ch' }, h('i'), h('div', {}, h('b', {}, ch.login), h('small', {}, ch.game)),
         h('span', { class: 'v num' }, ch.viewers ? ch.viewers.toLocaleString('en') : ''),
@@ -308,7 +295,7 @@ function shelf() {
     }, picture(cover(c.cover, 600), 'cover', true), h('strong', {}, c.game), timed('ends', c.ends),
       h('div', { class: 'fill' }, h('i', { css: { '--p': Math.min(100, part).toFixed(1) + '%' } })));
   });
-  return [h('h2', {}, 'Up next'), cards.length ? h('div', { class: 'shelf' }, cards)
+  return [h('h2', {}, 'Up next'), cards.length ? h('div', { class: 'shelf scroll' }, cards)
     : h('p', { class: 'empty' }, 'Nothing else to earn for your games right now. ', h('a', { class: 'small', href: '#settings' }, byList() ? 'Add games' : 'Change the mode'))];
 }
 
@@ -560,7 +547,7 @@ function render() {
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
     draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
-    draw('channels', [S.channels, channel, allChannels], channels);
+    draw('channels', [S.channels, channel], channels);
     draw('log', S.activity.slice(0, 8), () => S.activity.slice(0, 8).map(logLine));
     draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);

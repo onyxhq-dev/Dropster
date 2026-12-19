@@ -427,6 +427,16 @@ impl Campaign {
         self.drops.iter().filter(|d| self.earnable(d, now)).min_by_key(|d| self.need(d))
     }
 
+    pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
+        !other.can_wait(self, now) && self.can_wait(other, now)
+    }
+
+    fn can_wait(&self, first: &Campaign, now: i64) -> bool {
+        let whole = first.drops.iter().filter(|d| first.earnable(d, now)).map(|d| first.need(d)).max();
+        let later = now + i64::from(whole.unwrap_or(0)) * 60;
+        self.drops.iter().filter(|d| self.earnable(d, now)).all(|d| self.earnable(d, later))
+    }
+
     pub fn spare(&self, now: i64) -> i64 {
         let open = self.drops.iter().filter(|d| self.earnable(d, now));
         open.map(|d| (d.ends_at - now) / i64::from(self.need(d).max(1))).min().unwrap_or(i64::MAX)

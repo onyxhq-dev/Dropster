@@ -5,7 +5,7 @@
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Project>https://github.com/onyxhq-dev/Twitch-Drop-Miner</Project>
-  <Overview>Earns Twitch drops for the games you pick and claims them. One small program with its own web page.</Overview>
+  <Overview>Earns Twitch drops for the games you have linked and claims them. The campaign that ends first goes first, or you pick the games yourself. One small program with its own web page.</Overview>
   <Category>Other:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <Icon>http://127.0.0.1:8477/icon.png</Icon>

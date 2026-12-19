@@ -78,7 +78,11 @@ impl Twitch {
         let mut links = HashMap::new();
         for part in logins.chunks(MOST_LOGINS) {
             let body = json!({"operationName": "Links", "query": LINKS, "variables": {"logins": part}});
-            links.extend(read_links(&self.ask("Links", body).await?));
+            let answer = self.ask("Links", body).await?;
+            if !answer["data"]["users"].is_array() {
+                return Err(Error::Data("links"));
+            }
+            links.extend(read_links(&answer));
         }
         Ok(links)
     }
@@ -149,6 +153,7 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
     for error in answer["errors"].as_array().into_iter().flatten() {
         match error["message"].as_str().unwrap_or("no reason given") {
             "PersistedQueryNotFound" => return Err(Error::Outdated(op)),
+            _ if op == "Links" && answer["data"]["users"].is_array() => {}
             m if BUSY.contains(&m) => return Err(Error::Busy),
             "server error" if op != INVENTORY.0 && answer["data"].is_object() => {}
             "server error" => return Err(Error::Busy),
