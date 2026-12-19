@@ -61,6 +61,7 @@ pub struct World {
     told: HashMap<String, u32>,
     pub stale: usize,
     pub confirmed: bool,
+    pub user: &'static str,
     pub log: Vec<(String, bool)>,
     watched: Option<(String, i64)>,
     rest: i64,
@@ -70,7 +71,15 @@ pub type Shared = Arc<Mutex<World>>;
 
 impl World {
     pub fn new(now: i64) -> World {
-        World { now, counts: true, list_status: 200, inventory_status: 200, links_status: 200, ..World::default() }
+        World {
+            now,
+            counts: true,
+            list_status: 200,
+            inventory_status: 200,
+            links_status: 200,
+            user: "42",
+            ..World::default()
+        }
     }
 
     pub fn channel(&mut self, login: &str, game: &str) -> &mut Live {
@@ -278,9 +287,9 @@ impl World {
             }
             "id.twitch.tv" => match file {
                 "validate" if self.token_bad => (401, String::new()),
-                "validate" => {
-                    ok(json!({"client_id": crate::account::TV, "user_id": "42", "login": "someone", "expires_in": 0}))
-                }
+                "validate" => ok(
+                    json!({"client_id": crate::account::TV, "user_id": self.user, "login": "someone", "expires_in": 0}),
+                ),
                 "device" => {
                     ok(json!({"device_code": "DEVICECODE", "user_code": "ABCDEFGH", "interval": 5, "expires_in": 1800,
                     "verification_uri": "https://www.twitch.tv/activate"}))

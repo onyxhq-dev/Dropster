@@ -1,6 +1,8 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder};
+use tokio::time::{Instant, sleep_until};
 
 use crate::error::{Error, Result};
 
@@ -9,6 +11,7 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Http {
     client: Client,
+    next: Arc<Mutex<Instant>>,
     #[cfg(test)]
     fake: Option<std::net::SocketAddr>,
 }
@@ -28,6 +31,7 @@ impl Http {
             .expect("the HTTP client has fixed settings");
         Http {
             client,
+            next: Arc::new(Mutex::new(Instant::now())),
             #[cfg(test)]
             fake: None,
         }
@@ -36,6 +40,16 @@ impl Http {
     #[cfg(test)]
     pub fn fake(at: std::net::SocketAddr) -> Http {
         Http { fake: Some(at), ..Http::new() }
+    }
+
+    pub async fn turn(&self, pace: Duration) {
+        let at = {
+            let mut next = self.next.lock().expect("never held while something fails");
+            let at = (*next).max(Instant::now());
+            *next = at + pace;
+            at
+        };
+        sleep_until(at).await;
     }
 
     pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<(u16, Vec<u8>)> {
@@ -106,6 +120,14 @@ mod tests {
         for text in [format!("{e}"), format!("{e:?}")] {
             assert!(!text.contains("SECRET") && !text.contains("m3u8"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn everyone_shares_one_pace() {
+        let (one, pace, start) = (Http::new(), Duration::from_millis(40), Instant::now());
+        let other = one.clone();
+        tokio::join!(one.turn(pace), other.turn(pace), one.turn(pace));
+        assert!(start.elapsed() >= pace * 2);
     }
 
     #[tokio::test]

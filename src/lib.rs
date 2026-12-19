@@ -1,5 +1,6 @@
 pub mod account;
 pub mod campaign;
+pub mod crew;
 pub mod error;
 #[cfg(test)]
 mod fake;

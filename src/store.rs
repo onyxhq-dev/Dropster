@@ -49,13 +49,19 @@ pub struct Event {
 
 pub struct Store {
     dir: PathBuf,
+    pub tag: String,
     pub settings: Settings,
     pub activity: VecDeque<Event>,
 }
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Store> {
-        let store = Store { dir: dir.to_owned(), settings: read(dir, SETTINGS)?, activity: read(dir, ACTIVITY)? };
+        let store = Store {
+            dir: dir.to_owned(),
+            tag: String::new(),
+            settings: read(dir, SETTINGS)?,
+            activity: read(dir, ACTIVITY)?,
+        };
         store.save()?;
         Ok(store)
     }
@@ -69,7 +75,7 @@ impl Store {
         if kind == Kind::Problem && self.activity.iter().any(known) {
             return;
         }
-        println!("{} {text}", jiff::Timestamp::from_second(now).unwrap_or_default());
+        println!("{} {}{text}", jiff::Timestamp::from_second(now).unwrap_or_default(), self.tag);
         self.activity.push_front(Event { at: now, kind, text: text.to_owned() });
         self.activity.truncate(EVENTS);
         let body = serde_json::to_vec(&self.activity).expect("plain texts");

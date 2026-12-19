@@ -1,10 +1,9 @@
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::sleep;
 
 use crate::account::{Account, identity, write_file};
 use crate::campaign::{Campaign, Channel, Inventory, parse_inventory, parse_list};
@@ -28,17 +27,18 @@ const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
 const LIST_FILE: &str = "campaigns.json";
 const ETAG_FILE: &str = "campaigns.etag";
+pub const LIST_PAUSE: i64 = 5 * 60;
+const LONGEST_WAIT: u32 = 3600;
 const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 
 pub struct Twitch {
     pub http: Http,
     pub account: Account,
-    next: Cell<Option<Instant>>,
 }
 
 impl Twitch {
     pub fn new(http: Http, account: Account) -> Twitch {
-        Twitch { http, account, next: Cell::new(None) }
+        Twitch { http, account }
     }
 
     pub async fn inventory(&self) -> Result<Inventory> {
@@ -125,10 +125,7 @@ impl Twitch {
 
         let mut again = true;
         loop {
-            if let Some(next) = self.next.get() {
-                sleep_until(next).await;
-            }
-            self.next.set(Some(Instant::now() + PACE));
+            self.http.turn(PACE).await;
             let (status, answer) = self.http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await?;
             match check_answer(name, status, &answer) {
                 Err(Error::Outdated(_)) if again => {
@@ -188,17 +185,45 @@ fn read_channels(answer: &Value) -> Vec<Channel> {
 }
 
 pub struct List {
+    dir: PathBuf,
     etag: Option<String>,
+    all: Vec<Campaign>,
+    turn: u32,
+    next: i64,
+    failed: bool,
 }
 
 impl List {
-    pub fn load(dir: &Path) -> (List, Vec<Campaign>) {
+    pub fn load(dir: &Path) -> List {
         let stored = std::fs::read(dir.join(LIST_FILE)).ok().and_then(|body| parse_list(&body).ok());
         let etag = stored.is_some().then(|| std::fs::read_to_string(dir.join(ETAG_FILE)).ok()).flatten();
-        (List { etag }, stored.unwrap_or_default())
+        let turn = u32::from(stored.is_some());
+        List { dir: dir.to_owned(), etag, all: stored.unwrap_or_default(), turn, next: 0, failed: false }
     }
 
-    pub async fn fetch(&mut self, http: &Http, dir: &Path) -> Result<Option<Vec<Campaign>>> {
+    pub fn news(&self, seen: &mut u32) -> Option<Vec<Campaign>> {
+        let new = *seen != self.turn;
+        *seen = self.turn;
+        new.then(|| self.all.clone())
+    }
+
+    pub async fn fetch(&mut self, http: &Http, now: i64, seen: &mut u32) -> Result<Option<Vec<Campaign>>> {
+        let wait = self.next - now;
+        if !(1..=i64::from(LONGEST_WAIT)).contains(&wait) {
+            let (done, pause) = match self.ask(http).await {
+                Err(Error::Net(text)) => return Err(Error::Net(text)),
+                Err(Error::Wait(seconds)) => (Err(Error::Wait(seconds)), i64::from(seconds)),
+                done => (done, LIST_PAUSE),
+            };
+            (self.next, self.failed) = (now + pause, done.is_err());
+            done?;
+        } else if self.failed && *seen == self.turn {
+            return Err(Error::Wait(wait as u32));
+        }
+        Ok(self.news(seen))
+    }
+
+    async fn ask(&mut self, http: &Http) -> Result<()> {
         let make = |c: &reqwest::Client| {
             let request = c.get(LIST).header("user-agent", "rust-client");
             match &self.etag {
@@ -210,13 +235,14 @@ impl List {
         match answer.status {
             200 => {
                 let list = parse_list(&answer.body)?;
-                write_file(&dir.join(LIST_FILE), &answer.body)?;
-                write_file(&dir.join(ETAG_FILE), answer.etag.as_deref().unwrap_or_default().as_bytes())?;
-                self.etag = answer.etag;
-                Ok(Some(list))
+                write_file(&self.dir.join(LIST_FILE), &answer.body)?;
+                write_file(&self.dir.join(ETAG_FILE), answer.etag.as_deref().unwrap_or_default().as_bytes())?;
+                (self.etag, self.all) = (answer.etag, list);
+                self.turn += 1;
+                Ok(())
             }
-            304 => Ok(None),
-            429 => Err(Error::Wait(answer.wait.unwrap_or(300).clamp(10, 3600))),
+            304 => Ok(()),
+            429 => Err(Error::Wait(answer.wait.unwrap_or(300).clamp(10, LONGEST_WAIT))),
             status => Err(Error::Net(format!("the campaign list service answered with status {status}"))),
         }
     }
@@ -302,17 +328,19 @@ mod tests {
         });
         let dir = crate::account::tests::temp_dir();
         let http = Http::fake(at);
-        let (mut list, old) = List::load(&dir);
-        assert!(old.is_empty());
-        assert_eq!(list.fetch(&http, &dir).await.unwrap().unwrap().len(), 9);
-        let (mut list, old) = List::load(&dir);
-        assert_eq!(old.len(), 9);
-        assert!(list.fetch(&http, &dir).await.unwrap().is_none());
-        assert!(list.fetch(&http, &dir).await.unwrap_err().retryable());
+        let (mut list, mut one, mut two) = (List::load(&dir), 0, 0);
+        assert!(list.news(&mut one).is_none());
+        assert_eq!(list.fetch(&http, 0, &mut one).await.unwrap().unwrap().len(), 9);
+        assert_eq!(list.fetch(&http, 1, &mut two).await.unwrap().unwrap().len(), 9);
+        assert!(list.fetch(&http, 299, &mut two).await.unwrap().is_none());
+        let (mut list, mut one) = (List::load(&dir), 0);
+        assert_eq!(list.news(&mut one).unwrap().len(), 9);
+        assert!(list.fetch(&http, 0, &mut one).await.unwrap().is_none());
+        assert!(list.fetch(&http, 300, &mut one).await.unwrap_err().retryable());
         let heads = asked.join().unwrap();
         assert!(!heads[0].contains("if-none-match") && heads[1].contains("if-none-match: w/\"one\""));
         std::fs::write(dir.join("campaigns.json"), b"half").unwrap();
-        let (list, old) = List::load(&dir);
-        assert!(old.is_empty() && list.etag.is_none());
+        let list = List::load(&dir);
+        assert!(list.all.is_empty() && list.etag.is_none());
     }
 }

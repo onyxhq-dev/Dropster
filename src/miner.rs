@@ -1,6 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -11,15 +10,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::account::{self, ANDROID, Account, DeviceCode, TV};
 use crate::campaign::{self, Campaign, Channel, Claim, Inventory, TimedDrop, claimable, merge, moved};
+use crate::crew::{Crew, FIRST, Person};
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::progress::{Reached, Tracker};
 use crate::store::{Kind, Mode, Store};
-use crate::twitch::{List, Twitch};
+use crate::twitch::{LIST_PAUSE, Twitch};
 use crate::watch::{Poll, Watch};
 
 const REFRESH: i64 = 30 * 60;
-const LIST_PAUSE: i64 = 5 * 60;
 const LOOK_AGAIN: i64 = 5 * 60;
 const LINK_TRIES: usize = 3;
 const POLL: i64 = 20;
@@ -131,11 +130,13 @@ struct Current {
 }
 
 pub struct Miner {
+    crew: Arc<Crew>,
+    id: u32,
     dir: PathBuf,
     http: Http,
     store: Store,
     state: watch::Sender<String>,
-    list: List,
+    turn: u32,
     public: Vec<Campaign>,
     inventory: Option<Inventory>,
     all: Vec<Campaign>,
@@ -143,7 +144,7 @@ pub struct Miner {
     linked_at: i64,
     link: Job,
     held: Vec<Claim>,
-    twitch: Option<Rc<Twitch>>,
+    twitch: Option<Arc<Twitch>>,
     code: Option<Code>,
     offer: Option<Account>,
     signed_out: Option<String>,
@@ -166,17 +167,23 @@ pub struct Miner {
 }
 
 impl Miner {
-    pub fn new(http: Http, dir: &Path, state: watch::Sender<String>) -> Result<Miner> {
-        let store = Store::open(dir)?;
-        let (list, public) = List::load(dir);
-        let twitch = account::load(dir).map(|a| Rc::new(Twitch::new(http.clone(), a)));
+    pub async fn new(crew: Arc<Crew>, id: u32, state: watch::Sender<String>) -> Result<Miner> {
+        let (dir, http, mut turn) = (crew.folder(id), crew.http.clone(), 0);
+        let mut store = Store::open(&dir)?;
+        if id != FIRST {
+            store.tag = format!("Account {id}: ");
+        }
+        let public = crew.list.lock().await.news(&mut turn).unwrap_or_default();
+        let twitch = account::load(&dir).map(|a| Arc::new(Twitch::new(http.clone(), a)));
         Ok(Miner {
-            dir: dir.to_owned(),
+            crew,
+            id,
+            dir,
             all: public.clone(),
             http,
             store,
             state,
-            list,
+            turn,
             public,
             inventory: None,
             links: HashMap::new(),
@@ -353,7 +360,11 @@ impl Miner {
             Ok(Some(token)) => {
                 self.code = None;
                 match self.identify(token, device_id).await {
-                    Ok(account) => self.use_account(now, account)?,
+                    Ok(account) => {
+                        if let Err(e) = self.use_account(now, account) {
+                            self.signed_out = Some(e.to_string());
+                        }
+                    }
                     Err(_) => self.signed_out = Some("Twitch did not confirm the login. Get a new code.".into()),
                 }
                 Ok(now)
@@ -382,6 +393,9 @@ impl Miner {
     }
 
     fn use_account(&mut self, now: i64, account: Account) -> Result<()> {
+        if self.crew.taken(self.id, &account.user_id) {
+            return Err(Error::User(format!("{} is already here", account.login)));
+        }
         if self.twitch.as_ref().is_none_or(|t| t.account.user_id != account.user_id) {
             self.store.settings.claimed.clear();
             self.store.save()?;
@@ -389,13 +403,14 @@ impl Miner {
         self.leave_account();
         account.save(&self.dir)?;
         self.store.note(now, Kind::Info, "Signed in to Twitch");
-        self.twitch = Some(Rc::new(Twitch::new(self.http.clone(), account)));
+        self.twitch = Some(Arc::new(Twitch::new(self.http.clone(), account)));
         (self.code, self.offer, self.signed_out, self.checked) = (None, None, None, now);
         Ok(())
     }
 
     async fn read_list(&mut self, now: i64) -> Result<i64> {
-        let list = match self.list.fetch(&self.http, &self.dir).await {
+        let found = self.crew.list.lock().await.fetch(&self.http, now, &mut self.turn).await;
+        let list = match found {
             Ok(list) => list,
             Err(Error::Data(_)) => {
                 self.listed = now;
@@ -844,6 +859,7 @@ impl Miner {
                     let _ = account::revoke(&self.http, &twitch.account).await;
                 }
                 self.leave_account();
+                (self.code, self.offer, self.signed_out) = (None, None, None);
                 self.store.settings.claimed.clear();
                 self.store.save().map_err(plain)?;
                 self.store.note(now, Kind::Info, "Signed out of Twitch");
@@ -1000,6 +1016,20 @@ impl Miner {
         "Nothing left to earn for your games right now".into()
     }
 
+    fn doing(&self, now: i64) -> String {
+        let game = self.current.as_ref().and_then(|c| self.campaign(&c.shown)).map(|c| &c.game.name);
+        match (&self.twitch, game) {
+            (None, _) if self.code.is_some() => "Waiting for the code".into(),
+            (None, _) if self.signed_out.is_some() => "Sign in again".into(),
+            (None, _) => "Not signed in".into(),
+            _ if self.store.settings.paused => "Paused".into(),
+            _ if self.problem(now).is_some() => "Has a problem".into(),
+            (_, Some(game)) => format!("Mining {game}"),
+            _ if self.inventory.is_none() => "Getting ready".into(),
+            _ => "Nothing to earn right now".into(),
+        }
+    }
+
     fn view(&self, c: &Campaign, now: i64) -> Value {
         let drops: Vec<Value> = c
             .drops
@@ -1055,10 +1085,24 @@ impl Miner {
             mining.iter().filter_map(|id| self.campaign(id)).filter(|c| !queue.iter().any(|q| q.id == c.id));
         let campaigns: Vec<Value> = shown_too.chain(queue.iter().copied()).map(|c| self.view(c, now)).collect();
         let account = self.twitch.as_ref().map(|t| &t.account);
+        let person = Person {
+            login: account.map(|a| a.login.clone()),
+            user_id: account.map(|a| a.user_id.clone()),
+            text: self.doing(now),
+            empty: account.is_none() && self.code.is_none() && self.signed_out.is_none(),
+        };
+        self.crew.people.send_if_modified(|all| match all.get_mut(&self.id) {
+            Some(old) if *old != person => {
+                *old = person;
+                true
+            }
+            _ => false,
+        });
         let idle = (account.is_some() && current.is_none() && !self.store.settings.paused)
             .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due)}));
         let state = json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "seat": self.id,
             "account": account.map(|a| json!({"login": a.login, "imported": a.client_id == ANDROID})),
             "code": self.code.as_ref().map(|c| json!({"code": c.device.user_code, "uri": c.device.uri, "expires": c.expires})),
             "signed_out": self.signed_out,
@@ -1166,7 +1210,7 @@ mod tests {
             let world = Arc::new(Mutex::new(world));
             let http = Http::fake(serve(&world).await);
             let (state, page) = watch::channel(String::new());
-            let mut miner = Miner::new(http, &dir, state).unwrap();
+            let mut miner = Miner::new(Crew::new(http, &dir), FIRST, state).await.unwrap();
             miner.store.settings.games = games.iter().map(|g| g.to_string()).collect();
             miner.store.settings.mode = Mode::PriorityList;
             Test { world, miner, now: START, page, dir }

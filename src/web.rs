@@ -1,28 +1,27 @@
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::hmac;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Request as HttpRequest, State};
+use axum::extract::{DefaultBodyLimit, Path as Part, Request as HttpRequest, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream::{Stream, unfold};
+use futures_util::stream::unfold;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::account::write_file;
 use crate::campaign::now;
+use crate::crew::Crew;
 use crate::error::Result;
 use crate::import::token_from_cookies;
-use crate::miner::{Command, Request};
+use crate::miner::Command;
 
 const COOKIE: &str = "drop_miner";
 const DAYS: i64 = 30;
@@ -46,9 +45,7 @@ const FILES: [(&str, &str, &[u8]); 6] = [
 
 pub struct Web {
     pub password: Option<String>,
-    pub state: watch::Sender<String>,
-    pub requests: mpsc::Sender<Request>,
-    pub beat: Arc<AtomicI64>,
+    pub crew: Arc<Crew>,
 }
 
 struct App {
@@ -126,13 +123,11 @@ impl App {
         self.door.as_ref().is_some_and(|door| ours.any(|c| door.knows(c, now())))
     }
 
-    async fn tell(&self, command: Command) -> Response {
-        let (reply, answer) = oneshot::channel();
-        let sent = self.web.requests.send(Request { command, reply }).await;
-        match (sent, answer.await) {
-            (Ok(()), Ok(Ok(text))) => text.into_response(),
-            (Ok(()), Ok(Err(text))) => (StatusCode::CONFLICT, text).into_response(),
-            _ => (StatusCode::SERVICE_UNAVAILABLE, "The miner has stopped").into_response(),
+    async fn tell(&self, seat: u32, command: Command) -> Response {
+        match self.web.crew.tell(seat, command).await {
+            Some(Ok(text)) => text.into_response(),
+            Some(Err(text)) => (StatusCode::CONFLICT, text).into_response(),
+            None => (StatusCode::GONE, "This account is not here any more").into_response(),
         }
     }
 }
@@ -145,9 +140,10 @@ pub fn router(web: Web, dir: &Path) -> Result<Router> {
     (FILES, VERSION).hash(&mut hasher);
     let app = Arc::new(App { door, web, build: format!("{:x}", hasher.finish()) });
     let inside = Router::new()
-        .route("/api/state", get(state))
-        .route("/api/command", post(command))
-        .route("/api/login-file", post(login_file))
+        .route("/api/state/{seat}", get(state))
+        .route("/api/command/{seat}", post(command))
+        .route("/api/login-file/{seat}", post(login_file))
+        .route("/api/add", post(add))
         .route("/api/close", post(close))
         .route_layer(from_fn_with_state(app.clone(), only_signed_in));
     let mut router = Router::new()
@@ -225,69 +221,107 @@ async fn close() -> Response {
     [(header::SET_COOKIE, cookie)].into_response()
 }
 
-async fn command(State(app): Shared, Json(command): Json<Command>) -> Response {
-    app.tell(command).await
+async fn command(State(app): Shared, Part(seat): Part<u32>, Json(command): Json<Command>) -> Response {
+    app.tell(seat, command).await
 }
 
-async fn login_file(State(app): Shared, file: Bytes) -> Response {
+async fn add(State(app): Shared) -> Response {
+    match app.web.crew.add().await {
+        Ok(seat) => seat.to_string().into_response(),
+        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+    }
+}
+
+async fn login_file(State(app): Shared, Part(seat): Part<u32>, file: Bytes) -> Response {
     match token_from_cookies(&file) {
-        Some(token) => app.tell(Command::Token { token }).await,
+        Some(token) => app.tell(seat, Command::Token { token }).await,
         None => (StatusCode::CONFLICT, "No login was found in this file").into_response(),
     }
 }
 
-async fn state(State(app): Shared) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
-    let mut page = app.web.state.subscribe();
+async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
+    let Some(mut page) = app.web.crew.state(seat) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mut people = app.web.crew.people.subscribe();
     page.mark_changed();
-    let stream = unfold(page, |mut page| async move {
+    people.mark_changed();
+    let stream = unfold((page, people), |(mut page, mut people)| async move {
         loop {
-            page.changed().await.ok()?;
-            let text = page.borrow_and_update().clone();
-            if !text.is_empty() {
-                return Some((Ok(Event::default().data(text)), page));
-            }
+            let event = tokio::select! {
+                biased;
+                changed = people.changed() => {
+                    changed.ok()?;
+                    let all: Vec<Value> = people.borrow_and_update().iter().map(|(id, p)| json!({"id": id, "person": p})).collect();
+                    Event::default().event("people").data(Value::from(all).to_string())
+                }
+                changed = page.changed() => {
+                    changed.ok()?;
+                    let text = page.borrow_and_update().clone();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    Event::default().data(text)
+                }
+            };
+            return Some((Ok::<_, Infallible>(event), (page, people)));
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
 async fn health(State(app): Shared) -> StatusCode {
-    let quiet = now() - app.web.beat.load(Ordering::Relaxed);
-    if app.door.is_none() || quiet < SILENCE { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }
+    if app.door.is_none() || app.web.crew.quiet(now()) < SILENCE {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
+    use crate::crew::{Person, Seat};
+    use crate::http::Http;
+    use crate::miner::Request;
     use reqwest::{Client, RequestBuilder, Response};
+    use std::sync::atomic::{AtomicI64, Ordering};
     use tokio::net::TcpListener;
+    use tokio::sync::{mpsc, watch};
 
     struct Page {
         at: String,
         client: Client,
+        crew: Arc<Crew>,
         state: watch::Sender<String>,
         beat: Arc<AtomicI64>,
     }
 
-    async fn page(dir: &Path, password: Option<&str>) -> Page {
+    fn seat(name: &'static str) -> Seat {
         let (requests, mut inbox) = mpsc::channel::<Request>(8);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Some(r) = inbox.recv().await {
                 let _ = r.reply.send(match r.command {
-                    Command::Games { games } => Ok(games.join("+")),
+                    Command::Games { games } => Ok(format!("{name}{}", games.join("+"))),
                     Command::Token { token } => Ok(token),
                     _ => Err("not now".into()),
                 });
             }
         });
-        let (state, beat) = (watch::channel(String::new()).0, Arc::new(AtomicI64::new(now())));
-        let web = Web { password: password.map(Into::into), state: state.clone(), requests, beat: beat.clone() };
+        Seat { state: watch::channel(String::new()).0, requests, beat: Arc::new(AtomicI64::new(now())), task }
+    }
+
+    async fn page(dir: &Path, password: Option<&str>) -> Page {
+        let (crew, first) = (Crew::new(Http::new(), dir), seat(""));
+        let (state, beat) = (first.state.clone(), first.beat.clone());
+        crew.put(1, first);
+        let web = Web { password: password.map(Into::into), crew: crew.clone() };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
         let router = router(web, dir).unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await });
-        Page { at, client: Client::new(), state, beat }
+        Page { at, client: Client::new(), crew, state, beat }
     }
 
     impl Page {
@@ -318,8 +352,8 @@ mod tests {
     async fn nothing_without_the_password() {
         let p = page(&temp_dir(), Some("right")).await;
         p.state.send_replace("{\"secret\":1}".into());
-        assert_eq!(p.get("/api/state").send().await.unwrap().status(), 401);
-        for path in ["/api/command", "/api/login-file", "/api/close"] {
+        assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 401);
+        for path in ["/api/command/1", "/api/login-file/1", "/api/add", "/api/close"] {
             assert_eq!(p.post(path, "{\"do\":\"pause\"}").send().await.unwrap().status(), 401, "{path}");
         }
         let wrong = p.open("wrong").await;
@@ -339,7 +373,7 @@ mod tests {
             let p = page(&temp_dir(), password).await;
             assert!(p.get("/api/hello").send().await.unwrap().text().await.unwrap().contains("\"password_set\":false"));
             assert_eq!(p.open("").await.status(), 403);
-            assert_eq!(p.get("/api/state").send().await.unwrap().status(), 401);
+            assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 401);
         }
     }
 
@@ -387,17 +421,31 @@ mod tests {
     async fn commands_reach_the_miner_and_other_websites_cannot_send_them() {
         let p = page(&temp_dir(), Some("one")).await;
         let cookie = p.cookie("one").await;
-        let games = || p.post("/api/command", "{\"do\":\"games\",\"games\":[\"a\",\"b\"]}").header("cookie", &cookie);
+        let games = || p.post("/api/command/1", "{\"do\":\"games\",\"games\":[\"a\",\"b\"]}").header("cookie", &cookie);
         assert_eq!(games().send().await.unwrap().text().await.unwrap(), "a+b");
         assert_eq!(games().header("origin", &p.at).send().await.unwrap().status(), 200);
         for other in ["https://evil.example", "null", "http://127.0.0.1:1"] {
             assert_eq!(games().header("origin", other).send().await.unwrap().status(), 403, "{other}");
         }
-        let refused = p.post("/api/command", "{\"do\":\"pause\"}").header("cookie", &cookie).send().await.unwrap();
+        let refused = p.post("/api/command/1", "{\"do\":\"pause\"}").header("cookie", &cookie).send().await.unwrap();
         assert_eq!((refused.status().as_u16(), refused.text().await.unwrap().as_str()), (409, "not now"));
         for bad in ["{\"do\":\"token\",\"token\":\"x\"}", "{\"do\":\"dance\"}", "nothing"] {
-            let answer = p.post("/api/command", bad).header("cookie", &cookie).send().await.unwrap();
+            let answer = p.post("/api/command/1", bad).header("cookie", &cookie).send().await.unwrap();
             assert!(answer.status().is_client_error() && answer.status() != 409, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_goes_to_the_account_in_the_address_or_nowhere() {
+        let p = page(&temp_dir(), Some("one")).await;
+        let cookie = p.cookie("one").await;
+        p.crew.put(2, seat("second "));
+        for (id, status, text) in
+            [("1", 200, "a"), ("2", 200, "second a"), ("3", 410, "This account is not here any more")]
+        {
+            let body = "{\"do\":\"games\",\"games\":[\"a\"]}";
+            let answer = p.post(&format!("/api/command/{id}"), body).header("cookie", &cookie).send().await.unwrap();
+            assert_eq!((answer.status().as_u16(), answer.text().await.unwrap().as_str()), (status, text));
         }
     }
 
@@ -405,7 +453,7 @@ mod tests {
     async fn a_login_file_is_read_and_a_wrong_one_explained() {
         let p = page(&temp_dir(), Some("one")).await;
         let cookie = p.cookie("one").await;
-        let send = |body: Vec<u8>| p.post("/api/login-file", "").body(body).header("cookie", &cookie).send();
+        let send = |body: Vec<u8>| p.post("/api/login-file/1", "").body(body).header("cookie", &cookie).send();
         let jar = include_bytes!("../tests/fixtures/login-old.jar");
         assert_eq!(send(jar.to_vec()).await.unwrap().status(), 200);
         let wrong = send(b"rubbish".to_vec()).await.unwrap();
@@ -419,7 +467,15 @@ mod tests {
         let p = page(&temp_dir(), Some("one")).await;
         let cookie = p.cookie("one").await;
         assert_eq!(p.state.receiver_count(), 0);
-        let mut stream = p.get("/api/state").header("cookie", &cookie).send().await.unwrap();
+        let person = Person { login: Some("someone".into()), user_id: Some("PRIVATE".into()), ..Person::default() };
+        p.crew.people.send_modify(|all| {
+            all.insert(1, person);
+        });
+        let mut stream = p.get("/api/state/1").header("cookie", &cookie).send().await.unwrap();
+        let people = stream.chunk().await.unwrap().unwrap();
+        let people = std::str::from_utf8(&people).unwrap();
+        assert!(people.starts_with("event: people\ndata: [{") && people.contains("someone"), "{people}");
+        assert!(!people.contains("PRIVATE"));
         for text in ["{\"n\":1}", "{\"n\":2}"] {
             p.state.send_replace(text.into());
             let chunk = stream.chunk().await.unwrap().unwrap();

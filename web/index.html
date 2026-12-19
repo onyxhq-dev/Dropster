@@ -20,6 +20,8 @@
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.400M20 4.500v4.900h-4.900"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.500l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.500l6 6 6-6"/></symbol>
+  <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H5v16h5M9.500 12H20M16 8l4 4-4 4"/></symbol>
   <symbol id="i-remove" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
 </svg>
 
@@ -29,11 +31,11 @@
   <aside class="bar">
     <p class="brand"><i></i><span>Drop Miner</span></p>
     <nav aria-label="Drop Miner">
-      <a href="#mining"><svg><use href="#i-mining"/></svg><span>Mining</span></a>
-      <a href="#campaigns"><svg><use href="#i-campaigns"/></svg><span>Campaigns</span></a>
-      <a href="#activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
-      <a href="#settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
-      <button id="bell" type="button" popovertarget="notices"><svg><use href="#i-bell"/></svg><span>Notifications</span><b id="count" class="num" hidden></b></button>
+      <a href="#mining" title="Mining"><svg><use href="#i-mining"/></svg><span>Mining</span></a>
+      <a href="#campaigns" title="Campaigns"><svg><use href="#i-campaigns"/></svg><span>Campaigns</span></a>
+      <a href="#activity" title="Activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
+      <a href="#settings" title="Settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
+      <button id="bell" type="button" title="Notifications" popovertarget="notices"><svg><use href="#i-bell"/></svg><span>Notifications</span><b id="count" class="num" hidden></b></button>
     </nav>
     <div class="foot" id="foot"></div>
   </aside>
@@ -74,6 +76,7 @@
   </main>
 </div>
 <section id="notices" class="notices" popover aria-label="Notifications"></section>
+<section id="people" class="people" popover aria-label="Accounts"></section>
 <p id="toast" class="toast" role="status"></p>
 </body>
 </html>

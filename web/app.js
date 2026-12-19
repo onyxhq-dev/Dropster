@@ -17,6 +17,10 @@ let lostAt = null;
 let filter = 'linked';
 let found = {};
 let served = [];
+let people = [];
+let seat = Number(localStorage.getItem('seat')) || 1;
+let source;
+let retry;
 let pending = null;
 
 const now = () => lostAt ?? Date.now() / 1000 + skew;
@@ -104,7 +108,7 @@ function draw(id, data, make) {
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
   const { scrollLeft: left, scrollTop: top } = box.querySelector('.scroll') ?? {};
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
-  if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: id !== 'picked' });
   if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
@@ -198,7 +202,7 @@ async function ask(address, body, type = 'application/json') {
 }
 async function tell(command) {
   try {
-    const text = await ask('/api/command', JSON.stringify(command));
+    const text = await ask(`/api/command/${seat}`, JSON.stringify(command));
     if (text) toast(text);
     return true;
   } catch (e) {
@@ -320,10 +324,27 @@ function notices() {
     : h('p', { class: 'empty' }, 'Nothing needs you right now. Finished drops that wait for a linked account show up here.')];
 }
 
-const noticeId = d => `${d.game}|${d.name}|${d.until}`;
+const POPS = ['notices', 'people'];
+const canPop = 'popover' in HTMLElement.prototype;
+const isOpen = id => (canPop ? $(id).matches(':popover-open') : !$(id).hidden);
+if (!canPop) {
+  for (const id of POPS) $(id).hidden = true;
+  addEventListener('click', e => {
+    const wanted = e.target.closest('[popovertarget]')?.getAttribute('popovertarget');
+    for (const id of POPS) if (!$(id).contains(e.target)) $(id).hidden = id !== wanted || !$(id).hidden;
+    render();
+  });
+}
+function shut(id) {
+  if (!isOpen(id)) return;
+  if (canPop) $(id).hidePopover();
+  else $(id).hidden = true;
+}
+
+const noticeId = d => `${seat}|${d.game}|${d.name}|${d.until}`;
 let seen = JSON.parse(localStorage.getItem('seen') ?? '[]');
 function bell() {
-  if ($('notices').matches(':popover-open') && S.held.some(d => !seen.includes(noticeId(d)))) {
+  if (isOpen('notices') && S.held.some(d => !seen.includes(noticeId(d)))) {
     seen = [...new Set([...seen, ...S.held.map(noticeId)])].slice(-200);
     localStorage.setItem('seen', JSON.stringify(seen));
   }
@@ -361,8 +382,11 @@ async function loadCatalog() {
   const version = `${S.next} ${S.linked_at} ${claimed} ${S.account?.login}`;
   if (catalogFor === version) return;
   catalogFor = version;
+  const of = seat;
   try {
-    catalog = JSON.parse(await ask('/api/command', '{"do":"catalog"}'));
+    const list = JSON.parse(await ask(`/api/command/${of}`, '{"do":"catalog"}'));
+    if (of !== seat) return;
+    catalog = list;
     catalogAt++;
     render();
   } catch (e) {
@@ -519,6 +543,48 @@ function events() {
   });
 }
 
+function go(id) {
+  shut('people');
+  seat = id;
+  localStorage.setItem('seat', id);
+  source?.close();
+  clearTimeout(retry);
+  [S, catalog, catalogFor, pending, found] = [null, null, undefined, null, {}];
+  drawn.clear();
+  scrollTo(0, 0);
+  start();
+}
+
+async function add() {
+  try {
+    go(Number(await ask('/api/add', '')));
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  location.hash = '#mining';
+  await tell({ do: 'sign_in' });
+}
+
+async function leave() {
+  const own = S.account?.login;
+  if (own && !confirm(seat === 1 ? `Sign out ${own}? The games you picked stay.` : `Sign out ${own}? The games you picked for this account and its activity are removed here.`)) return;
+  const other = people.find(p => p.id !== seat && p.login);
+  if (await tell({ do: 'sign_out' }) && (other || seat !== 1)) go(other?.id ?? 1);
+}
+
+const item = (name, text, act) => h('button', { type: 'button', class: 'item', data: { key: name }, onclick: act }, icon(name), text);
+function accounts() {
+  const list = people.filter(p => !p.empty || p.id === seat);
+  return [
+    h('ul', { class: 'crew' }, list.map(p => h('li', {}, h('button', {
+      type: 'button', class: 'me', 'aria-current': p.id === seat && 'true', data: { key: 'seat' + p.id }, onclick: () => (p.id === seat ? shut('people') : go(p.id)),
+    }, h('u', {}, (p.login ?? '?')[0]), h('b', {}, p.login ?? 'New account'), h('small', {}, p.text))))),
+    h('div', { class: 'items' }, S.account && item('add', 'Add account', add),
+      S.account ? item('leave', `Sign out ${S.account.login}`, leave) : seat !== 1 && item('leave', 'Remove this account', leave)),
+  ];
+}
+
 async function readFiles(files) {
   found = {};
   for (const file of files) {
@@ -533,7 +599,7 @@ async function readFiles(files) {
       found.games = json.priority.filter(g => typeof g === 'string');
       found.mode = ['priority_list', 'ending_soonest', 'low_availability'][json.priority_mode?.data ?? json.priority_mode ?? 0];
     } else {
-      try { await ask('/api/login-file', bytes, 'application/octet-stream'); } catch (e) { found.error = `${file.name}: ${e.message}`; }
+      try { await ask(`/api/login-file/${seat}`, bytes, 'application/octet-stream'); } catch (e) { found.error = `${file.name}: ${e.message}`; }
     }
   }
   render();
@@ -546,11 +612,11 @@ function options() {
     render();
   };
   return [
-    h('div', { class: 'block' }, h('h2', {}, 'Twitch'), S.account
-      ? [h('p', {}, 'Signed in as ', h('b', {}, S.account.login), '.', S.account.imported && ' Taken over from TwitchDropsMiner. It works until Twitch ends it, then you sign in with a code.'),
-        h('div', { class: 'acts' }, button('Sign out', () => confirm('Sign out of Twitch? Your games stay.') && tell({ do: 'sign_out' }), 'act low'))]
-      : [h('p', { class: 'dim' }, 'Not signed in.'),
-        h('div', { class: 'acts' }, button('Get a code', async () => (await tell({ do: 'sign_in' })) && (location.hash = '#mining')))]),
+    h('div', { class: 'block' }, h('h2', {}, 'Accounts'),
+      h('p', { class: 'dim' }, 'Every account mines at the same time, with its own games and mode. The page shows one of them.',
+        S.account?.imported && ` The login of ${S.account.login} was taken over from TwitchDropsMiner. It works until Twitch ends it, then you sign in with a code.`),
+      accounts(),
+      !S.account && h('div', { class: 'acts' }, button('Get a code', async () => (await tell({ do: 'sign_in' })) && (location.hash = '#mining')))),
     h('div', { class: 'block' }, h('h2', {}, 'Move from TwitchDropsMiner'),
       h('p', { class: 'dim' }, 'Close the original first, both would fight over the same drops. Then choose these two files from its folder: cookies.jar for the login, settings.json for your games.'),
       h('div', { class: 'acts' }, button('Choose files', () => {
@@ -584,7 +650,7 @@ function foot() {
   return [
     S.account && h('button', { type: 'button', class: 'again', title: 'Refresh', data: { key: 'again' }, onclick: () => tell({ do: 'refresh' }) },
       icon('refresh'), h('b', {}, 'Refresh'), h('small', {}, 'Next ', timed('in', S.next))),
-    h('a', { class: 'me', href: '#settings', title: state }, h('u', {}, (S.account?.login ?? '?')[0]), h('b', {}, S.account?.login ?? 'Twitch'),
+    h('button', { type: 'button', class: 'me', title: 'Accounts', popovertarget: 'people', data: { key: 'me' } }, h('u', {}, (S.account?.login ?? '?')[0]), h('b', {}, S.account?.login ?? 'Twitch'),
       h('small', { class: state !== 'Connected' && 'off' }, state)),
   ];
 }
@@ -604,6 +670,7 @@ function render() {
   }
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
   draw('notices', S.held, notices);
+  draw('people', [people, seat, S.account], accounts);
   bell();
   draw('foot', [S.account, S.paused, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
@@ -629,7 +696,7 @@ function render() {
       if (!dragged) draw('picked', [S.games, catalogAt], picked);
       draw('add', [S.games, catalogAt, $('wanted').value], addable);
     }
-    draw('options', [S.account, S.offer, S.paused, S.games, found], options);
+    draw('options', [people, S.account, S.offer, S.paused, S.games, found], options);
   }
   tick();
 }
@@ -690,16 +757,22 @@ async function start() {
     hello = await (await fetch('/api/hello')).json();
   } catch {
     connected(false);
-    setTimeout(start, 3000);
+    retry = setTimeout(start, 3000);
     return;
   }
   if (build && build !== hello.build) return location.reload();
   build = hello.build;
   skew = hello.now - Date.now() / 1000;
   if (!hello.signed_in) return gate(hello.password_set);
-  const source = new EventSource('/api/state');
+  source?.close();
+  source = new EventSource(`/api/state/${seat}`);
+  source.addEventListener('people', e => {
+    people = JSON.parse(e.data).map(({ id, person }) => ({ id, ...person }));
+    render();
+  });
   source.onmessage = e => {
     S = JSON.parse(e.data);
+    if (S.seat !== seat) localStorage.setItem('seat', (seat = S.seat));
     served = S.games;
     S.games = pending ?? served;
     connected(true);
@@ -710,7 +783,7 @@ async function start() {
   source.onerror = () => {
     source.close();
     connected(false);
-    setTimeout(start, 3000);
+    retry = setTimeout(start, 3000);
   };
 }
 

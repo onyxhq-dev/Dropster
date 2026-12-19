@@ -1,15 +1,11 @@
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::AtomicI64;
 
 use drop_miner::account::data_dir;
-use drop_miner::campaign::now;
+use drop_miner::crew::Crew;
 use drop_miner::error::{Error, Result};
 use drop_miner::http::Http;
-use drop_miner::miner::Miner;
 use drop_miner::web::{Web, router};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -31,28 +27,20 @@ async fn main() -> ExitCode {
 async fn run(port: u16) -> Result<()> {
     let dir = data_dir();
     let password = std::env::var("PASSWORD").ok().filter(|p| !p.is_empty());
-    let (state, _) = watch::channel(String::new());
-    let (requests, inbox) = mpsc::channel(16);
-    let beat = Arc::new(AtomicI64::new(now()));
-    let miner = Miner::new(Http::new(), &dir, state.clone())?;
+    let crew = Crew::new(Http::new(), &dir);
     let mines = password.is_some();
-    let router = router(Web { password, state, requests, beat: beat.clone() }, &dir)?;
+    let router = router(Web { password, crew: crew.clone() }, &dir)?;
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Drop Miner {} is on port {port}", env!("CARGO_PKG_VERSION"));
-    if !mines {
+    if mines {
+        crew.start().await?;
+    } else {
         println!("PASSWORD is not set, so nothing is mined and the page stays closed");
     }
-    let mining = async {
-        if mines {
-            miner.run(inbox, beat).await;
-        }
-        std::future::pending::<()>().await;
-    };
     tokio::select! {
         done = axum::serve(listener, router) => Ok(done?),
-        () = mining => Ok(()),
         () = stopped() => Ok(()),
     }
 }
