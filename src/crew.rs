@@ -23,6 +23,7 @@ pub struct Person {
     pub login: Option<String>,
     #[serde(skip)]
     pub user_id: Option<String>,
+    pub picture: Option<String>,
     pub text: String,
     pub empty: bool,
 }

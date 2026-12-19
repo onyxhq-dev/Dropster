@@ -62,6 +62,7 @@ pub struct World {
     pub stale: usize,
     pub confirmed: bool,
     pub user: &'static str,
+    pub picture: &'static str,
     pub log: Vec<(String, bool)>,
     watched: Option<(String, i64)>,
     rest: i64,
@@ -243,6 +244,8 @@ impl World {
                 json!({"user": {"id": live.map(|c| format!("ch-{}", c.login)), "stream": live.map(|_| json!({"id": "1"})),
                     "broadcastSettings": {"game": live.map(|c| json!({"id": format!("id-{}", c.game)}))}}})
             }
+            "Me" if self.picture.is_empty() => return Err(500),
+            "Me" => json!({"currentUser": {"profileImageURL": self.picture}}),
             "Links" if self.links_status != 200 => return Err(self.links_status),
             "Links" => {
                 let offers = |login: &Value| {

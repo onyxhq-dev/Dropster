@@ -10,8 +10,9 @@ const MODES = [
 ];
 const FILTERS = [['linked', 'Linked'], ['not', 'Not linked'], ['all', 'All']];
 const LANGS = { en: ['English', 'en-GB'], de: ['Deutsch', 'de-DE'], fr: ['Fran\u00e7ais', 'fr-FR'], es: ['Espa\u00f1ol', 'es-ES'] };
-const lang = [localStorage.getItem('lang'), ...navigator.languages].map(l => l?.slice(0, 2)).find(l => LANGS[l]) ?? 'en';
-const local = LANGS[lang][1];
+let lang = [localStorage.getItem('lang'), ...navigator.languages].map(l => l?.slice(0, 2)).find(l => LANGS[l]) ?? 'en';
+let local = LANGS[lang][1];
+let wanted = lang;
 
 let S = null;
 let build = null;
@@ -44,15 +45,34 @@ function said(text) {
   return text;
 }
 
-async function learn() {
-  words = lang === 'en' ? { page: {}, said: {} } : await (await fetch(`/lang/${lang}.json`)).json();
+const fixed = [...document.querySelectorAll('body *')].flatMap(e => [
+  ...['title', 'placeholder', 'aria-label'].filter(name => e.hasAttribute(name)).map(name => [e, e.getAttribute(name), name]),
+  ...(!e.children.length && e.textContent.trim() ? [[e, e.textContent]] : [])]);
+
+async function speak(id) {
+  wanted = id;
+  const list = id === 'en' ? { page: {}, said: {} } : await (await fetch(`/lang/${id}.json`)).json();
+  if (wanted !== id) return false;
+  [words, lang, local] = [list, id, LANGS[id][1]];
   rules = Object.entries(words.said).filter(([key]) => key.includes('{}'))
     .map(([key, to]) => [new RegExp(`^${key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replaceAll('{}', '(.+?)')}$`), to]);
   document.documentElement.lang = lang;
-  for (const e of document.querySelectorAll('body *')) {
-    for (const name of ['title', 'placeholder', 'aria-label']) if (e.hasAttribute(name)) e.setAttribute(name, t(e.getAttribute(name)));
-    if (!e.children.length && e.textContent.trim()) e.textContent = t(e.textContent);
+  for (const [e, text, name] of fixed) {
+    if (name) e.setAttribute(name, t(text));
+    else e.textContent = t(text);
   }
+  return true;
+}
+
+async function change(id) {
+  try {
+    if (!(await speak(id))) return;
+  } catch {
+    return toast('No connection to Drop Miner');
+  }
+  localStorage.setItem('lang', id);
+  drawn.clear();
+  render();
 }
 
 const now = () => lostAt ?? Date.now() / 1000 + skew;
@@ -132,6 +152,17 @@ function tone(c) {
   return tones.get(address) ?? PLAIN;
 }
 
+const pressed = box => {
+  const on = box.querySelector('.filter>[aria-pressed=true]');
+  return on && { on, key: on.dataset.key, left: on.offsetLeft, width: on.offsetWidth };
+};
+function slide(from, to) {
+  if (!from || !to || from.key === to.key || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const move = { duration: 280, easing: 'cubic-bezier(.3,.7,.2,1)' };
+  to.on.animate([{ left: `${from.left - to.left}px`, width: `${from.width}px` }, { left: 0, width: '100%' }], { ...move, pseudoElement: '::before' });
+  to.on.animate({ color: ['var(--dim)', '#000'] }, move);
+}
+
 const drawn = new Map();
 function draw(id, data, make) {
   const box = $(id);
@@ -140,7 +171,9 @@ function draw(id, data, make) {
   drawn.set(id, mark);
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
   const { scrollLeft: left, scrollTop: top } = box.querySelector('.scroll') ?? {};
+  const before = pressed(box);
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
+  slide(before, pressed(box));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: id !== 'picked' });
   if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
@@ -609,7 +642,16 @@ function events() {
   return [head, h('ol', { class: 'num' }, lines)];
 }
 
-const name = () => S.account?.login ?? people.find(p => p.id === seat)?.login;
+const me = () => ({ ...people.find(p => p.id === seat), ...S.account });
+const name = () => me().login;
+function face({ login, picture: address }) {
+  const letter = h('u', {}, (login ?? '?')[0]);
+  if (!address) return letter;
+  const e = h('img', { class: 'face', alt: '', decoding: 'sync', draggable: 'false' });
+  e.addEventListener('error', () => e.replaceWith(letter), { once: true });
+  e.src = address;
+  return e;
+}
 
 function keep(id) {
   seat = id;
@@ -654,7 +696,7 @@ function accounts() {
   return [
     h('ul', { class: 'crew' }, list.map(p => h('li', {}, h('button', {
       type: 'button', class: 'me', 'aria-current': p.id === seat && 'true', data: { key: 'seat' + p.id }, onclick: () => (p.id === seat ? shut('people') : go(p.id)),
-    }, h('u', {}, (p.login ?? '?')[0]), h('b', {}, p.login ?? t('New account')), h('small', {}, said(p.text)))))),
+    }, face(p), h('b', {}, p.login ?? t('New account')), h('small', {}, said(p.text)))))),
     h('div', { class: 'items' }, name() && item('add', t('Add account'), add),
       name() ? item('leave', t('Sign out {}', name()), leave) : seat !== 1 && item('leave', t('Remove this account'), leave)),
   ];
@@ -715,11 +757,7 @@ function options() {
       h('div', { class: 'acts' }, S.paused ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), () => tell({ do: 'pause' }), 'act low'))),
     h('div', { class: 'block' }, h('h2', {}, t('Language')),
       h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Language') }, Object.entries(LANGS).map(([id, [name]]) => h('button', {
-        type: 'button', lang: id, 'aria-pressed': String(id === lang),
-        onclick: () => {
-          localStorage.setItem('lang', id);
-          location.reload();
-        },
+        type: 'button', lang: id, 'aria-pressed': String(id === lang), data: { key: 'lang' + id }, onclick: () => change(id),
       }, name)))),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
       h('p', { class: 'dim' }, t('Drop Miner {}. This browser stays signed in for 30 days.', S.version)),
@@ -735,7 +773,7 @@ function foot() {
   return [
     S.account && h('button', { type: 'button', class: 'again', title: t('Refresh'), data: { key: 'again' }, onclick: () => tell({ do: 'refresh' }) },
       icon('refresh'), h('b', {}, t('Refresh')), h('small', {}, t('Next {}', timed('in', S.next)))),
-    h('button', { type: 'button', class: 'me', title: t('Accounts'), popovertarget: 'people', data: { key: 'me' } }, h('u', {}, (name() ?? '?')[0]), h('b', {}, name() ?? 'Twitch'),
+    h('button', { type: 'button', class: 'me', title: t('Accounts'), popovertarget: 'people', data: { key: 'me' } }, face(me()), h('b', {}, name() ?? 'Twitch'),
       h('small', { class: state !== 'Connected' && 'off' }, t(state))),
   ];
 }
@@ -757,7 +795,7 @@ function render() {
   draw('notices', S.held, notices);
   draw('people', [people, seat, name()], accounts);
   bell();
-  draw('foot', [S.account, name(), S.paused, S.problem, S.next], foot);
+  draw('foot', [S.account, name(), me().picture, S.paused, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
@@ -842,7 +880,7 @@ async function start() {
   let hello;
   try {
     hello = await (await fetch('/api/hello')).json();
-    if (!words) await learn();
+    if (!words) await speak(lang);
   } catch {
     connected(false);
     retry = setTimeout(start, 3000);

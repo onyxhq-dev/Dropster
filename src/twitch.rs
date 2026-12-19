@@ -20,6 +20,7 @@ const STREAM: Op =
 const PLAYBACK: Op = Op("PlaybackAccessToken", "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9");
 
 const PROGRESS: &str = "query Progress { currentUser { inventory { dropCampaignsInProgress { id self { isAccountConnected } timeBasedDrops { id self { currentMinutesWatched isClaimed dropInstanceID } } } } } }";
+const ME: &str = "query Me { currentUser { profileImageURL(width: 70) } }";
 const LINKS: &str = "query Links($logins: [String!]) { users(logins: $logins) { channel { viewerDropCampaigns { id self { isAccountConnected } } } } }";
 const MOST_LOGINS: usize = 100;
 
@@ -53,6 +54,11 @@ impl Twitch {
             Value::Object(mut user) => Ok(user.remove("inventory").unwrap_or_default()),
             _ => Err(Error::Data("progress")),
         }
+    }
+
+    pub async fn picture(&self) -> Option<String> {
+        let answer = self.ask("Me", json!({"operationName": "Me", "query": ME})).await.ok()?;
+        answer["data"]["currentUser"]["profileImageURL"].as_str().map(Into::into)
     }
 
     pub async fn claim(&self, claim_id: &str) -> Result<bool> {

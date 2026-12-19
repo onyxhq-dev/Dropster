@@ -141,6 +141,7 @@ pub struct Miner {
     turn: u32,
     public: Vec<Campaign>,
     inventory: Option<Inventory>,
+    picture: Option<String>,
     all: Vec<Campaign>,
     links: HashMap<String, bool>,
     linked_at: i64,
@@ -193,6 +194,7 @@ impl Miner {
             turn,
             public,
             inventory: None,
+            picture: None,
             links: HashMap::new(),
             linked_at: 0,
             link: Job::default(),
@@ -342,6 +344,7 @@ impl Miner {
             println!("{e}");
         }
         (self.twitch, self.inventory, self.current, self.wanted) = (None, None, None, None);
+        self.picture = None;
         self.look = Job::default();
         self.link = Job::default();
         self.choose = Job::default();
@@ -445,7 +448,8 @@ impl Miner {
         let Some(twitch) = self.twitch.clone() else {
             return Ok(now + REFRESH);
         };
-        if now - self.checked >= REFRESH {
+        let due = now - self.checked >= REFRESH;
+        if due {
             account::check(&self.http, &twitch.account.access_token).await?;
             self.checked = now;
         }
@@ -489,6 +493,9 @@ impl Miner {
             }
         }
         self.rebuild();
+        if due || self.picture.is_none() {
+            self.picture = twitch.picture().await.or(self.picture.take());
+        }
 
         let open = |id: &String| {
             let mut drops = self.all.iter().flat_map(|c| &c.drops);
@@ -1048,7 +1055,8 @@ impl Miner {
         let account = self.twitch.as_ref().map(|t| &t.account);
         let login = account.map(|a| a.login.clone()).or_else(|| self.store.settings.login.clone());
         let empty = login.is_none() && self.code.is_none() && self.signed_out.is_none();
-        Person { login, user_id: account.map(|a| a.user_id.clone()), text: self.doing(now), empty }
+        let user_id = account.map(|a| a.user_id.clone());
+        Person { login, user_id, picture: self.picture.clone(), text: self.doing(now), empty }
     }
 
     fn view(&self, c: &Campaign, now: i64) -> Value {
@@ -1309,6 +1317,26 @@ mod tests {
         let asked = t.world(|w| w.asked("video.example"));
         t.run(HOUR).await;
         assert_eq!(t.world(|w| w.asked("video.example")), asked);
+    }
+
+    #[tokio::test]
+    async fn the_picture_of_the_account_is_shown_and_never_needed() {
+        let picture = |t: &Test| t.miner.person(t.now).picture;
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(3 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), picture(&t)), ("rust_one", None));
+        assert!(t.state()["problem"].is_null() && t.noted("problem") == 0);
+        t.world(|w| w.picture = "https://static-cdn.jtvnw.net/one.png");
+        t.run(40 * MINUTE).await;
+        assert_eq!(picture(&t).as_deref(), Some("https://static-cdn.jtvnw.net/one.png"));
+        t.world(|w| w.picture = "https://static-cdn.jtvnw.net/two.png");
+        t.run(40 * MINUTE).await;
+        assert_eq!(picture(&t).as_deref(), Some("https://static-cdn.jtvnw.net/two.png"));
+        t.world(|w| w.picture = "");
+        t.run(40 * MINUTE).await;
+        assert_eq!(picture(&t).as_deref(), Some("https://static-cdn.jtvnw.net/two.png"));
+        t.say(Command::SignOut).await.unwrap();
+        assert_eq!(picture(&t), None);
     }
 
     #[tokio::test]
