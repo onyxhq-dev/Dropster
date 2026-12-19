@@ -910,7 +910,7 @@ async function start() {
   let hello;
   try {
     hello = await (await fetch('/api/hello')).json();
-    if (!words) await speak(lang);
+    if (!words) await speak(lang).catch(() => speak('en'));
   } catch {
     connected(false);
     retry = setTimeout(start, 3000);

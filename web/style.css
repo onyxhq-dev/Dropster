@@ -271,6 +271,11 @@ nav [aria-current] svg{color:var(--k)}
   input[type=search]{max-width:none}
   .toast{bottom:104px;width:max-content}
 }
+@media (max-width:480px){
+  .catalog .cover{grid-row:1/4}
+  .catalog h3{grid-column:2/-1}
+  .catalog>li>.small{grid-column:2/-1;justify-self:start}
+}
 @media (prefers-reduced-motion:no-preference){
   .fill i,.stop::after{transition:width .6s}
   .ch.cur i::after{inset:0;animation:pulse 1.800s ease-out infinite}
