@@ -60,8 +60,10 @@ function draw(id, data, make) {
   if (drawn.get(id) === mark) return;
   drawn.set(id, mark);
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
+  const scrolled = box.querySelector('.shelf')?.scrollLeft;
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  if (scrolled) box.querySelector('.shelf')?.scrollTo({ left: scrolled, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
 
@@ -87,7 +89,8 @@ function day(at) {
 const timed = (kind, value = '') => h('span', { data: { t: `${kind}:${value}` } }, timedText(kind, value));
 function timedText(kind, value) {
   const left = value - now();
-  if (kind === 'left') return clock(secondsLeft(currentDrop()));
+  if (kind === 'left') return secondsLeft(currentDrop()) > 0 ? clock(secondsLeft(currentDrop())) : 'Almost there.';
+  if (kind === 'yours') return secondsLeft(currentDrop()) > 0 ? " until it's yours" : ' Twitch still has to confirm it.';
   if (kind === 'need') return dropTime(value);
   if (kind === 'clock') return clock(left);
   if (kind === 'in') return left > 45 ? `in ${long(left)}` : 'in a moment';
@@ -101,9 +104,10 @@ const canMine = () => !byList() || S.games.length > 0;
 const campaign = id => S.campaigns.find(c => c.id === id);
 const currentCampaign = () => S.current && campaign(S.current.campaign);
 const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);
-const ahead = () => (S.current?.confirmed ? Math.min(60, Math.max(0, now() - S.current.confirmed)) : 0);
+const lastSign = () => S.current.confirmed ?? S.current.since;
+const ahead = () => (S.current ? Math.max(0, Math.min(now(), lastSign() + 180) - S.current.from) : 0);
 const secondsLeft = drop => (drop ? Math.max(0, drop.need * 60 - ahead()) : 0);
-const waiting = () => now() - (S.current.confirmed ?? S.current.since) > 180;
+const waiting = () => now() - lastSign() > 180;
 const timedDrops = c => c.drops.filter(d => d.required > 0 && !d.sub).sort((a, b) => a.required - b.required);
 
 function watching() {
@@ -214,7 +218,7 @@ function hero() {
     art,
     picture(drop.image, 'pic'),
     h('h1', { class: drop.name.length > 42 && 'long' }, drop.name),
-    h('p', { class: 'lead' }, drop.need ? [h('b', { class: 'num' }, timed('left')), " until it's yours"] : 'Full. Claiming it now.'),
+    h('p', { class: 'lead' }, drop.need ? [h('b', { class: 'num' }, timed('left')), timed('yours')] : 'Full. Claiming it now.'),
     h('p', { class: 'who', id: 'who' }, timed('watching')),
     problem,
     h('div', { class: 'acts' },
@@ -646,6 +650,20 @@ addEventListener('hashchange', () => {
   scrollTo(0, 0);
   render();
 });
+let goal = null;
+let rest;
+$('shelf').addEventListener('wheel', e => {
+  const row = e.target.closest('.shelf');
+  if (!row || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  const from = goal ?? row.scrollLeft;
+  const to = Math.min(row.scrollWidth - row.clientWidth, Math.max(0, from + e.deltaY * (e.deltaMode ? 40 : 1)));
+  if (Math.abs(to - from) < 1) return;
+  e.preventDefault();
+  goal = to;
+  clearTimeout(rest);
+  rest = setTimeout(() => (goal = null), 400);
+  row.scrollTo({ left: to, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}, { passive: false });
 $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);
 setInterval(tick, 1000);

@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::account::{self, ANDROID, Account, DeviceCode, TV};
-use crate::campaign::{self, Campaign, Channel, Claim, Inventory, claimable, merge, moved};
+use crate::campaign::{self, Campaign, Channel, Claim, Inventory, TimedDrop, claimable, merge, moved};
 use crate::error::{Error, Result};
 use crate::http::Http;
-use crate::progress::{Step, Tracker};
+use crate::progress::{Reached, Tracker};
 use crate::store::{Kind, Mode, Store};
-use crate::twitch::{List, Session, Twitch};
+use crate::twitch::{List, Twitch};
 use crate::watch::{Poll, Watch};
 
 const REFRESH: i64 = 30 * 60;
@@ -25,6 +25,8 @@ const POLL: i64 = 20;
 const COUNTER_EVERY: u32 = 3;
 const STREAM_EVERY: u32 = 15;
 const AVOID: i64 = 5 * 60;
+const AHEAD: i64 = 3 * 60;
+const RISEN: i64 = 5 * 60;
 const REMEMBER: i64 = 7 * 24 * 60 * 60;
 const TRIES: usize = 3;
 const ASIDE: i64 = 60 * 60;
@@ -116,9 +118,8 @@ struct Code {
 struct Current {
     campaign: String,
     shown: String,
-    drop: String,
+    reached: Reached,
     channel: String,
-    channel_id: String,
     by_hand: bool,
     since: i64,
     confirmed: Option<i64>,
@@ -144,7 +145,7 @@ pub struct Miner {
     offer: Option<Account>,
     signed_out: Option<String>,
     current: Option<Current>,
-    also: Vec<String>,
+    risen: Vec<(String, i64)>,
     attempts: HashMap<String, Attempt>,
     avoid: HashMap<String, i64>,
     wanted: Option<String>,
@@ -183,7 +184,7 @@ impl Miner {
             offer: None,
             signed_out: None,
             current: None,
-            also: Vec::new(),
+            risen: Vec::new(),
             attempts: HashMap::new(),
             avoid: HashMap::new(),
             wanted: None,
@@ -253,6 +254,7 @@ impl Miner {
             self.settle(now, done, |m| &mut m.poll, SHOW_AFTER).await;
         }
         self.refresh_panel(now).await;
+        self.align(now);
         self.publish(now);
 
         let mut due = self.lists.due;
@@ -502,9 +504,28 @@ impl Miner {
             current.confirmed = Some(now);
             self.attempts.remove(&current.campaign);
         }
-        let shown = current.shown.clone();
-        self.also = counting.into_iter().filter(|id| *id != shown).collect();
-        for id in self.also.clone() {
+        self.risen.retain(|(_, at)| now - at < RISEN);
+        let mut new = Vec::new();
+        for id in counting {
+            match self.risen.iter_mut().find(|r| r.0 == id) {
+                Some(known) => known.1 = now,
+                None => {
+                    new.push(id.clone());
+                    self.risen.push((id, now));
+                }
+            }
+        }
+        let risen = |id: &str| self.risen.iter().any(|r| r.0 == id);
+        if risen(&current.campaign) {
+            current.shown = current.campaign.clone();
+        } else if !risen(&current.shown)
+            && now - current.since >= AHEAD
+            && let Some((other, _)) = self.risen.first()
+        {
+            current.shown = other.clone();
+        }
+        new.retain(|id| *id != current.campaign);
+        for id in new {
             if let Some(c) = self.campaign(&id) {
                 let text = format!("Twitch also counted {}: {}", c.game.name, c.name);
                 self.store.note(now, Kind::Info, &text);
@@ -559,8 +580,8 @@ impl Miner {
             if self.current.as_ref().is_some_and(|c| c.campaign == campaign.id) {
                 return Ok(never);
             }
-            if let Some((login, id)) = self.find_channel(now, &campaign, &mut directory).await? {
-                self.start(now, &campaign, login, id, false);
+            if let Some(login) = self.find_channel(now, &campaign, &mut directory).await? {
+                self.start(now, &campaign, login, false);
                 return Ok(never);
             }
         }
@@ -573,7 +594,7 @@ impl Miner {
         now: i64,
         campaign: &Campaign,
         directory: &mut HashMap<String, Vec<Channel>>,
-    ) -> Result<Option<(String, String)>> {
+    ) -> Result<Option<String>> {
         let Some(twitch) = self.twitch.clone() else {
             return Ok(None);
         };
@@ -606,9 +627,9 @@ impl Miner {
             }
             asked += 1;
             match twitch.live_game(&channel.login).await {
-                Ok(Some((id, game))) if game == campaign.game.id => {
+                Ok(Some(game)) if game == campaign.game.id => {
                     (self.panel, self.panel_at) = (all.clone(), now);
-                    return Ok(Some((channel.login.clone(), id)));
+                    return Ok(Some(channel.login.clone()));
                 }
                 Err(e) if stops_everything(&e) => return Err(e),
                 _ => {}
@@ -620,22 +641,21 @@ impl Miner {
         Ok(None)
     }
 
-    fn start(&mut self, now: i64, campaign: &Campaign, channel: String, channel_id: String, by_hand: bool) {
+    fn start(&mut self, now: i64, campaign: &Campaign, channel: String, by_hand: bool) {
         self.store.note(now, Kind::Switched, &format!("Watching {channel} for {}", campaign.game.name));
         self.current = Some(Current {
             campaign: campaign.id.clone(),
             shown: campaign.id.clone(),
-            drop: String::new(),
+            reached: Reached::at(now),
             stream: Watch::new(&channel),
             channel,
-            channel_id,
             by_hand,
             since: now,
             confirmed: None,
             polls: 0,
-            tracker: Tracker::new(),
+            tracker: Tracker::default(),
         });
-        self.also.clear();
+        self.risen.clear();
         self.poll.done(now);
     }
 
@@ -668,13 +688,12 @@ impl Miner {
         }
         let turn = current.polls;
         current.polls += 1;
-        let (login, channel_id, wanted) =
-            (current.channel.clone(), current.channel_id.clone(), current.campaign.clone());
+        let (login, wanted) = (current.channel.clone(), current.campaign.clone());
 
         if turn % STREAM_EVERY == STREAM_EVERY - 1 {
             let game = self.campaign(&wanted).map(|c| c.game.id.clone());
             match twitch.live_game(&login).await {
-                Ok(Some((_, now_playing))) if game.is_none_or(|g| g == now_playing) => {}
+                Ok(Some(now_playing)) if game.is_none_or(|g| g == now_playing) => {}
                 Ok(Some(_)) => {
                     self.leave(now, "changed the game");
                     return Ok(now);
@@ -688,43 +707,12 @@ impl Miner {
             }
         }
         if turn % COUNTER_EVERY == 0 {
-            let session = match twitch.session(&channel_id).await {
-                Ok(session) => session,
+            match twitch.progress().await {
+                Ok(progress) => self.count(now, &progress),
                 Err(Error::Login) => return Err(Error::Login),
-                Err(_) => None,
-            };
-            self.follow(now, session).await?;
-        }
-        Ok(now + POLL)
-    }
-
-    async fn follow(&mut self, now: i64, session: Option<Session>) -> Result<()> {
-        let session = session.and_then(|s| {
-            let campaign = self.all.iter().find(|c| c.drops.iter().any(|d| d.id == s.drop_id))?.id.clone();
-            self.counts(&campaign).then_some((campaign, s))
-        });
-        if let Some((campaign, s)) = &session {
-            self.credit(campaign, s);
-        }
-        let Some(current) = &mut self.current else {
-            return Ok(());
-        };
-        let step = current.tracker.see(session.as_ref().map(|(_, s)| s));
-        if let Some((campaign, s)) = session {
-            current.shown = campaign;
-            current.drop = s.drop_id;
-        }
-        match step {
-            Step::First | Step::Same => {}
-            Step::Gained(_) => {
-                current.confirmed = Some(now);
-                self.attempts.remove(&current.campaign);
+                Err(_) => {}
             }
-            Step::Full => {
-                self.wanted = Some(current.drop.clone());
-                self.look.due = now;
-            }
-            Step::Stalled => {
+            if self.current.as_ref().is_some_and(|c| c.tracker.stalled()) {
                 let due = self.read_inventory(now).await?;
                 self.look.done(due);
                 if self.current.as_ref().is_some_and(|c| c.tracker.stalled()) {
@@ -732,22 +720,35 @@ impl Miner {
                 }
             }
         }
-        Ok(())
+        Ok(now + POLL)
     }
 
-    fn credit(&mut self, campaign: &str, s: &Session) {
-        let Some(campaign) = self.all.iter_mut().find(|c| c.id == campaign) else {
+    fn count(&mut self, now: i64, progress: &Value) {
+        let Some(inventory) = &mut self.inventory else {
             return;
         };
-        let claimed: Vec<String> = campaign.drops.iter().filter(|d| d.claimed).map(|d| d.id.clone()).collect();
-        let known = campaign.drops.iter().find(|d| d.id == s.drop_id).map_or(0, |d| d.minutes);
-        let gain = s.minutes.saturating_sub(known);
-        for drop in campaign.drops.iter_mut().filter(|d| !d.claimed) {
-            if drop.id == s.drop_id {
-                drop.minutes = s.minutes;
-            } else if drop.after.iter().all(|id| claimed.contains(id)) {
-                drop.minutes = (drop.minutes + gain).min(drop.required.max(drop.minutes));
-            }
+        inventory.update(progress, &self.all);
+        let rose = moved(&self.all, inventory);
+        let claimed = &self.store.settings.claimed;
+        let full = claimable(inventory, now).into_iter().find(|c| !c.held && !claimed.contains_key(&c.drop_id));
+        self.rebuild();
+        self.notice(now, rose);
+        if let Some(full) = full.filter(|_| self.wanted.is_none()) {
+            self.wanted = Some(full.drop_id);
+            self.look.due = now;
+        }
+    }
+
+    fn target(&self, now: i64) -> Option<&TimedDrop> {
+        let shown = self.campaign(&self.current.as_ref()?.shown)?;
+        let claiming = |d: &&TimedDrop| !d.claimed && self.claim_fails == 0 && self.wanted.as_ref() == Some(&d.id);
+        shown.drops.iter().find(claiming).or_else(|| shown.next(now))
+    }
+
+    fn align(&mut self, now: i64) {
+        let target = self.target(now).map(|d| (d.id.clone(), d.minutes));
+        if let (Some((drop, minutes)), Some(current)) = (target, &mut self.current) {
+            current.reached = current.reached.then(now, drop, minutes);
         }
     }
 
@@ -835,9 +836,9 @@ impl Miner {
                 let campaign = self.ready(&campaign, now)?;
                 self.attempts.remove(&campaign.id);
                 let found = self.find_channel(now, &campaign, &mut HashMap::new()).await.map_err(plain)?;
-                let (login, id) =
+                let login =
                     found.ok_or_else(|| format!("Nobody is streaming {} with drops right now", campaign.game.name))?;
-                self.start_by_hand(now, &campaign, login, id)?;
+                self.start_by_hand(now, &campaign, login)?;
             }
             Command::Switch { campaign, channel } => {
                 let campaign = self.ready(&campaign, now)?;
@@ -846,13 +847,13 @@ impl Miner {
                 let live = twitch.live_game(&login).await.map_err(plain)?;
                 let allowed = campaign.allowed.is_empty() || campaign.allowed.contains(&login);
                 match live {
-                    Some((id, game)) if game == campaign.game.id && allowed => {
+                    Some(game) if game == campaign.game.id && allowed => {
                         if self.current.as_ref().is_none_or(|c| c.campaign != campaign.id) {
                             self.panel.clear();
                             self.panel_at = 0;
                         }
                         self.attempts.remove(&campaign.id);
-                        self.start_by_hand(now, &campaign, login, id)?;
+                        self.start_by_hand(now, &campaign, login)?;
                     }
                     Some(_) => return Err(format!("{login} does not give this drop right now")),
                     None => return Err(format!("{login} is offline")),
@@ -906,11 +907,11 @@ impl Miner {
         Ok(campaign.clone())
     }
 
-    fn start_by_hand(&mut self, now: i64, c: &Campaign, login: String, id: String) -> std::result::Result<(), String> {
+    fn start_by_hand(&mut self, now: i64, c: &Campaign, login: String) -> std::result::Result<(), String> {
         if self.store.settings.paused {
             self.resume(now)?;
         }
-        self.start(now, c, login, id, true);
+        self.start(now, c, login, true);
         Ok(())
     }
 
@@ -976,10 +977,8 @@ impl Miner {
 
     fn publish(&self, now: i64) {
         let current = self.current.as_ref().and_then(|c| {
-            let shown = self.campaign(&c.shown)?;
-            let drop = shown.drops.iter().find(|d| d.id == c.drop && !d.claimed).or_else(|| shown.next(now));
             Some(json!({
-                "campaign": c.shown, "drop": drop?.id, "channel": c.channel, "since": c.since,
+                "campaign": c.shown, "drop": self.target(now)?.id, "from": c.reached.at, "channel": c.channel, "since": c.since,
                 "confirmed": c.confirmed, "by_hand": c.by_hand,
             }))
         });
@@ -991,7 +990,8 @@ impl Miner {
             }
         }
         queue.truncate(30);
-        let mining: Vec<&str> = shown.into_iter().chain(self.also.iter().map(String::as_str)).collect();
+        let also = self.risen.iter().map(|(id, _)| id.as_str()).filter(|id| Some(*id) != shown);
+        let mining: Vec<&str> = shown.into_iter().chain(also).collect();
         let mining = if current.is_some() { mining } else { Vec::new() };
 
         let mut channels: Vec<Value> = Vec::new();
@@ -1818,6 +1818,80 @@ mod tests {
         t.run(31 * MINUTE).await;
         assert!(t.world(|w| w.claimed.contains("t1")));
         assert_eq!(t.state()["held"].as_array().unwrap().len(), 0);
+    }
+
+    fn left(t: &Test) -> (String, i64) {
+        let s = t.state();
+        let (c, of) = (&s["current"], s["campaigns"].as_array().unwrap());
+        let drops = of.iter().find(|k| k["id"] == c["campaign"]).unwrap()["drops"].as_array().unwrap();
+        let drop = drops.iter().find(|d| d["id"] == c["drop"]).unwrap();
+        let seen = c["confirmed"].as_i64().unwrap_or(c["since"].as_i64().unwrap());
+        let ahead = (t.now.min(seen + 180) - c["from"].as_i64().expect("a start")).max(0);
+        (c["drop"].as_str().unwrap().into(), (drop["need"].as_i64().unwrap() * 60 - ahead).max(0))
+    }
+
+    #[tokio::test]
+    async fn the_countdown_neither_stops_nor_jumps_back() {
+        for (chained, batch) in [(false, 0), (true, 0), (false, 100), (true, 100)] {
+            let mut world = two_games();
+            world.campaigns[0].drops = vec![("r1".into(), 15), ("r2".into(), 30)];
+            world.campaigns[0].chained = chained;
+            world.batch = batch;
+            let mut t = Test::new(world, &["Rust"]).await;
+            t.run(0).await;
+            let mut seen = vec![left(&t)];
+            while t.now < START + 29 * MINUTE {
+                t.run(10).await;
+                seen.push(left(&t));
+            }
+            for (n, pair) in seen.windows(2).enumerate().filter(|(_, p)| p[0].0 == p[1].0) {
+                let step = pair[0].1 - pair[1].1;
+                assert!(
+                    (0..=30).contains(&step) && (step > 0 || pair[1].1 == 0),
+                    "{chained} {batch} {} s: {pair:?}",
+                    n * 10
+                );
+            }
+            let first = seen.iter().position(|(drop, _)| drop == "r2").unwrap() as i64 * 10;
+            assert!((15 * MINUTE..=16 * MINUTE + 20 + batch).contains(&first), "claimed after {first} s");
+            let next = seen[first as usize / 10].1;
+            assert!(if chained { next > 29 * MINUTE } else { (11 * MINUTE..=15 * MINUTE).contains(&next) }, "{next}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_any_sign_from_twitch_the_countdown_waits() {
+        let mut world = two_games();
+        world.counts = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(8 * MINUTE).await;
+        assert_eq!(left(&t), ("r1".into(), 12 * MINUTE));
+    }
+
+    #[tokio::test]
+    async fn minutes_are_asked_for_once_a_minute_in_the_short_form() {
+        let mut world = two_games();
+        world.campaigns[0].drops = vec![("r1".into(), 600)];
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(2 * HOUR).await;
+        let (short, long) = t.world(|w| (w.asked("gql Progress"), w.asked("gql Inventory")));
+        assert!((115..=123).contains(&short) && long <= 6, "{short} {long}");
+    }
+
+    #[tokio::test]
+    async fn a_second_campaign_that_counts_is_noted_once_and_stays_on_the_page() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(MINUTE).await;
+        for n in 1..8 {
+            let rose = if n % 2 == 0 { vec!["tarkov".into()] } else { vec!["rust".into(), "tarkov".into()] };
+            t.miner.notice(t.now + n * MINUTE, rose);
+            t.miner.publish(t.now + n * MINUTE);
+            assert_eq!(t.state()["mining"], serde_json::json!(["rust", "tarkov"]));
+        }
+        assert_eq!(t.noted("Twitch also counted"), 1);
+        t.miner.notice(t.now + 14 * MINUTE, vec!["rust".into()]);
+        t.miner.publish(t.now + 14 * MINUTE);
+        assert_eq!(t.state()["mining"], serde_json::json!(["rust"]));
     }
 
     #[tokio::test]

@@ -69,6 +69,26 @@ pub struct Inventory {
     pub awards: HashMap<String, Award>,
 }
 
+impl Inventory {
+    pub fn update(&mut self, progress: &Value, known: &[Campaign]) {
+        let campaigns = progress["dropCampaignsInProgress"].as_array().into_iter().flatten();
+        for counted in campaigns.filter_map(|c| RawCounted::deserialize(c).ok()) {
+            if !self.campaigns.iter().any(|c| c.id == counted.id) {
+                self.campaigns.extend(known.iter().find(|c| c.id == counted.id).cloned());
+            }
+            let Some(campaign) = self.campaigns.iter_mut().find(|c| c.id == counted.id) else {
+                continue;
+            };
+            campaign.linked = counted.account.and_then(|a| a.is_account_connected).or(campaign.linked);
+            for RawCountedDrop { id, progress } in counted.time_based_drops {
+                if let (Some(drop), Some(p)) = (campaign.drops.iter_mut().find(|d| d.id == id), progress) {
+                    (drop.minutes, drop.claimed, drop.claim_id) = p.read();
+                }
+            }
+        }
+    }
+}
+
 pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -188,6 +208,28 @@ struct RawProgress {
     claim_id: Option<String>,
 }
 
+impl RawProgress {
+    fn read(self) -> (u32, bool, Option<String>) {
+        (self.current_minutes_watched.unwrap_or(0), self.is_claimed.unwrap_or(false), self.claim_id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCounted {
+    id: String,
+    #[serde(rename = "self")]
+    account: Option<RawAccount>,
+    time_based_drops: Vec<RawCountedDrop>,
+}
+
+#[derive(Deserialize)]
+struct RawCountedDrop {
+    id: String,
+    #[serde(rename = "self")]
+    progress: Option<RawProgress>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawAward {
@@ -241,10 +283,7 @@ impl RawCampaign {
 impl RawDrop {
     fn read(self) -> Option<TimedDrop> {
         let required = self.required_minutes_watched.unwrap_or(0);
-        let (minutes, claimed, claim_id) = match self.progress {
-            Some(p) => (p.current_minutes_watched.unwrap_or(0), p.is_claimed.unwrap_or(false), p.claim_id),
-            None => (0, false, None),
-        };
+        let (minutes, claimed, claim_id) = self.progress.map(RawProgress::read).unwrap_or_default();
         Some(TimedDrop {
             starts_at: seconds(&self.start_at)?,
             ends_at: seconds(&self.end_at)?,
@@ -570,6 +609,25 @@ pub(crate) mod tests {
         assert!(ids(end + 86_000).contains(&"second".to_string()));
         assert!(!ids(end + 87_000).contains(&"second".to_string()));
         assert_eq!(claimable(&inventory(), *NOW).len(), 1);
+    }
+    #[test]
+    fn a_short_answer_updates_the_minutes() {
+        let (known, mut i) = (all(), inventory());
+        let (running, fresh) = (&named(&known, "DbD: Terrifier").clone(), &named(&known, "Holidays in Atreia").clone());
+        let drop = |d: &TimedDrop, minutes: u32, claimed: bool| json!({"id": d.id, "self": {"currentMinutesWatched": minutes, "isClaimed": claimed, "dropInstanceID": "claim"}});
+        let answer = json!({"dropCampaignsInProgress": [
+            {"id": running.id, "self": {"isAccountConnected": false}, "timeBasedDrops": [drop(&running.drops[1], 77, true), {"id": running.drops[2].id, "self": null}]},
+            {"id": fresh.id, "self": null, "timeBasedDrops": [drop(&fresh.drops[0], 1, false)]},
+            {"id": "never heard of", "self": null, "timeBasedDrops": []}, {"broken": 1}]});
+        let before = i.campaigns.len();
+        i.update(&answer, &known);
+        let c = named(&i.campaigns, "DbD: Terrifier");
+        assert_eq!((c.linked, c.drops[1].minutes, c.drops[1].claimed, c.drops[2].minutes), (Some(false), 77, true, 75));
+        assert_eq!(c.drops[1].claim_id.as_deref(), Some("claim"));
+        assert_eq!((named(&i.campaigns, "Holidays in Atreia").drops[0].minutes, i.campaigns.len()), (1, before + 1));
+        assert_eq!(moved(&known, &i), [running.id.clone(), fresh.id.clone()]);
+        i.update(&json!(null), &known);
+        assert_eq!(i.campaigns.len(), before + 1);
     }
     #[test]
     fn finds_campaigns_that_moved() {

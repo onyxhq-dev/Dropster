@@ -1,31 +1,14 @@
-use std::collections::HashMap;
-
-use crate::twitch::Session;
-
 const STALL: i64 = 600;
 const LONGEST_GAP: i64 = 60;
-
-#[derive(Debug, PartialEq)]
-pub enum Step {
-    First,
-    Same,
-    Gained(u32),
-    Full,
-    Stalled,
-}
+const LATE: i64 = 2 * 60;
 
 #[derive(Default)]
 pub struct Tracker {
-    minutes: HashMap<String, u32>,
     last_poll: Option<i64>,
     idle: i64,
 }
 
 impl Tracker {
-    pub fn new() -> Tracker {
-        Tracker::default()
-    }
-
     pub fn polled(&mut self, now: i64, ok: bool) {
         let gap = now - self.last_poll.replace(now).unwrap_or(now);
         if ok && (0..=LONGEST_GAP).contains(&gap) {
@@ -40,20 +23,30 @@ impl Tracker {
     pub fn gained(&mut self) {
         self.idle = 0;
     }
+}
 
-    pub fn see(&mut self, session: Option<&Session>) -> Step {
-        if let Some(s) = session {
-            let before = self.minutes.insert(s.drop_id.clone(), s.minutes);
-            if before.is_none_or(|minutes| s.minutes > minutes) {
-                self.idle = 0;
-                return match before {
-                    _ if s.minutes >= s.required => Step::Full,
-                    Some(minutes) => Step::Gained(s.minutes - minutes),
-                    None => Step::First,
-                };
-            }
-        }
-        if self.stalled() { Step::Stalled } else { Step::Same }
+pub struct Reached {
+    drop: String,
+    minutes: u32,
+    pub at: i64,
+}
+
+impl Reached {
+    pub fn at(now: i64) -> Reached {
+        Reached { drop: String::new(), minutes: 0, at: now }
+    }
+
+    pub fn then(&self, now: i64, drop: String, minutes: u32) -> Reached {
+        let gained = i64::from(minutes) - i64::from(self.minutes);
+        let expected = self.at + gained * 60;
+        let at = if self.drop.is_empty() || gained == 0 {
+            self.at
+        } else if gained > 0 && (now - LATE..=now).contains(&expected) {
+            expected
+        } else {
+            now
+        };
+        Reached { drop, minutes, at }
     }
 }
 
@@ -61,8 +54,28 @@ impl Tracker {
 mod tests {
     use super::*;
 
-    fn s(id: &str, minutes: u32) -> Session {
-        Session { drop_id: id.into(), minutes, required: 60 }
+    fn after(first: u32, steps: &[(i64, &str, u32)]) -> i64 {
+        let start = Reached::at(0).then(0, "a".into(), first);
+        steps.iter().fold(start, |r, (now, drop, minutes)| r.then(*now, drop.to_string(), *minutes)).at
+    }
+
+    #[test]
+    fn a_minute_was_reached_a_minute_after_the_one_before() {
+        assert_eq!(after(7, &[(130, "a", 9)]), 120);
+        assert_eq!(after(7, &[(70, "a", 8), (110, "a", 9), (190, "a", 10)]), 170);
+        assert_eq!(after(7, &[(70, "a", 8), (70, "a", 8)]), 60);
+    }
+
+    #[test]
+    fn lost_minutes_start_the_count_again() {
+        assert_eq!(after(7, &[(400, "a", 8)]), 400);
+    }
+
+    #[test]
+    fn the_next_drop_goes_on_or_starts_at_zero() {
+        assert_eq!(after(15, &[(65, "b", 16)]), 60);
+        assert_eq!(after(15, &[(40, "b", 15)]), 0);
+        assert_eq!(after(15, &[(40, "b", 0)]), 40);
     }
 
     fn watch(t: &mut Tracker, from: i64, seconds: i64) -> i64 {
@@ -73,69 +86,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_rising_counter_is_progress() {
-        let mut t = Tracker::new();
-        assert_eq!(t.see(Some(&s("a", 41))), Step::First);
-        assert_eq!(t.see(Some(&s("a", 41))), Step::Same);
-        assert_eq!(t.see(Some(&s("a", 43))), Step::Gained(2));
-        assert_eq!(t.see(Some(&s("b", 5))), Step::First);
-        assert_eq!(t.see(Some(&s("b", 60))), Step::Full);
-        assert_eq!(Tracker::new().see(Some(&s("a", 60))), Step::Full);
-    }
-
-    #[test]
     fn ten_watched_minutes_without_a_gain_is_a_stall() {
-        let mut t = Tracker::new();
+        let mut t = Tracker::default();
         let now = watch(&mut t, 0, 580);
-        assert_eq!(t.see(None), Step::Same);
+        assert!(!t.stalled());
         watch(&mut t, now, 40);
-        assert_eq!(t.see(None), Step::Stalled);
-    }
-
-    #[test]
-    fn a_leftover_drop_does_not_hide_a_stall() {
-        let mut t = Tracker::new();
-        t.see(Some(&s("a", 41)));
-        watch(&mut t, 0, 620);
-        assert_eq!(t.see(Some(&s("a", 41))), Step::Stalled);
+        assert!(t.stalled());
+        t.gained();
+        assert!(!t.stalled());
     }
 
     #[test]
     fn sleep_and_outages_do_not_count_as_watching() {
-        let mut t = Tracker::new();
+        let mut t = Tracker::default();
         let now = watch(&mut t, 0, 300);
         t.polled(now + 7200, true);
         for i in 1..60 {
             t.polled(now + 7200 + i * 20, false);
         }
-        assert_eq!(t.see(None), Step::Same);
-    }
-
-    #[test]
-    fn a_drop_that_stays_full_is_reported_once_and_then_stalls() {
-        let mut t = Tracker::new();
-        assert_eq!(t.see(Some(&s("a", 60))), Step::Full);
-        assert_eq!(t.see(Some(&s("a", 60))), Step::Same);
-        watch(&mut t, 0, 620);
-        assert_eq!(t.see(Some(&s("a", 60))), Step::Stalled);
-    }
-
-    #[test]
-    fn two_leftover_drops_in_turns_still_stall() {
-        let mut t = Tracker::new();
-        let mut last = Step::Same;
-        for n in 0..60 {
-            t.polled(n * 20, true);
-            last = t.see(Some(&s(if n % 2 == 0 { "a" } else { "b" }, 5)));
-        }
-        assert_eq!(last, Step::Stalled);
-    }
-
-    #[test]
-    fn progress_seen_elsewhere_starts_the_ten_minutes_again() {
-        let mut t = Tracker::new();
-        watch(&mut t, 0, 620);
-        t.gained();
-        assert_eq!(t.see(None), Step::Same);
+        assert!(!t.stalled());
     }
 }

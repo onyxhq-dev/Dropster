@@ -14,13 +14,13 @@ use crate::http::Http;
 struct Op(&'static str, &'static str);
 
 const INVENTORY: Op = Op("Inventory", "d86775d0ef16a63a33ad52e80eaff963b2d5b72fada7c991504a57496e1d8e4b");
-const SESSION: Op = Op("DropCurrentSessionContext", "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b");
 const CLAIM: Op = Op("DropsPage_ClaimDropRewards", "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930");
 const DIRECTORY: Op = Op("DirectoryPage_Game", "cb5dc816e139dcb8a118f14b4b677d59abc224a4b016c4bc2bb00a47fe0ddec4");
 const STREAM: Op =
     Op("VideoPlayerStreamInfoOverlayChannel", "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d");
 const PLAYBACK: Op = Op("PlaybackAccessToken", "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9");
 
+const PROGRESS: &str = "query Progress { currentUser { inventory { dropCampaignsInProgress { id self { isAccountConnected } timeBasedDrops { id self { currentMinutesWatched isClaimed dropInstanceID } } } } } }";
 const LINKS: &str = "query Links($logins: [String!]) { users(logins: $logins) { channel { viewerDropCampaigns { id self { isAccountConnected } } } } }";
 const MOST_LOGINS: usize = 100;
 
@@ -29,12 +29,6 @@ const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
 const LIST_FILE: &str = "campaigns.json";
 const ETAG_FILE: &str = "campaigns.etag";
 const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
-
-pub struct Session {
-    pub drop_id: String,
-    pub minutes: u32,
-    pub required: u32,
-}
 
 pub struct Twitch {
     pub http: Http,
@@ -52,8 +46,12 @@ impl Twitch {
         parse_inventory(&answer["data"]["currentUser"]["inventory"].take())
     }
 
-    pub async fn session(&self, channel_id: &str) -> Result<Option<Session>> {
-        read_session(&self.gql(&SESSION, json!({"channelID": channel_id, "channelLogin": ""})).await?)
+    pub async fn progress(&self) -> Result<Value> {
+        let mut answer = self.ask("Progress", json!({"operationName": "Progress", "query": PROGRESS})).await?;
+        match answer["data"]["currentUser"].take() {
+            Value::Object(mut user) => Ok(user.remove("inventory").unwrap_or_default()),
+            _ => Err(Error::Data("progress")),
+        }
     }
 
     pub async fn claim(&self, claim_id: &str) -> Result<bool> {
@@ -85,14 +83,13 @@ impl Twitch {
         Ok(links)
     }
 
-    pub async fn live_game(&self, login: &str) -> Result<Option<(String, String)>> {
+    pub async fn live_game(&self, login: &str) -> Result<Option<String>> {
         let answer = self.gql(&STREAM, json!({"channel": login})).await?;
         let user = &answer["data"]["user"];
         if user["stream"].is_null() {
             return Ok(None);
         }
-        let text = |v: &Value| v.as_str().map(str::to_owned);
-        Ok(text(&user["id"]).zip(text(&user["broadcastSettings"]["game"]["id"])))
+        Ok(user["broadcastSettings"]["game"]["id"].as_str().map(str::to_owned))
     }
 
     pub async fn playback(&self, login: &str) -> Result<(String, String)> {
@@ -159,22 +156,6 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
         }
     }
     Ok(answer)
-}
-
-fn read_session(answer: &Value) -> Result<Option<Session>> {
-    let user = &answer["data"]["currentUser"];
-    if !user.is_object() {
-        return Err(Error::Data("drop session"));
-    }
-    let session = &user["dropCurrentSession"];
-    let number = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
-    Ok((|| {
-        Some(Session {
-            drop_id: session["dropID"].as_str()?.to_owned(),
-            minutes: number(&session["currentMinutesWatched"])?,
-            required: number(&session["requiredMinutesWatched"])?,
-        })
-    })())
 }
 
 fn read_claim(answer: &Value) -> bool {
@@ -271,11 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_session_and_claim() {
-        let s = read_session(&json!({"data":{"currentUser":{"dropCurrentSession":{"dropID":"d","currentMinutesWatched":7,"requiredMinutesWatched":60}}}})).unwrap().unwrap();
-        assert_eq!((s.drop_id.as_str(), s.minutes, s.required), ("d", 7, 60));
-        assert!(read_session(&json!({"data":{"currentUser":{"dropCurrentSession":null}}})).unwrap().is_none());
-        assert!(read_session(&json!({"data":{"currentUser":null}})).is_err());
+    fn reads_claims() {
         let claim = |s: &str| read_claim(&json!({"data":{"claimDropRewards":{"status":s}}}));
         assert!(claim("ELIGIBLE_FOR_ALL") && claim("DROP_INSTANCE_ALREADY_CLAIMED") && !claim("ACCOUNT_NOT_CONNECTED"));
         assert!(!read_claim(&json!({"data":{"claimDropRewards":null}})));

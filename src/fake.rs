@@ -28,6 +28,7 @@ pub struct Campaign {
     pub ends: i64,
     pub linked: bool,
     pub badges: bool,
+    pub chained: bool,
     pub allowed: Vec<String>,
     pub drops: Vec<(String, u32)>,
 }
@@ -55,11 +56,12 @@ pub struct World {
     pub empty_list: bool,
     pub delay: u64,
     pub lags_until: i64,
+    pub batch: i64,
+    told: HashMap<String, u32>,
     pub stale: usize,
     pub confirmed: bool,
     pub log: Vec<(String, bool)>,
     watched: Option<(String, i64)>,
-    crediting: Option<String>,
     rest: i64,
 }
 
@@ -90,6 +92,7 @@ impl World {
             ends: self.now + hours * 3600,
             linked: true,
             badges: false,
+            chained: false,
             allowed: Vec::new(),
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
@@ -101,6 +104,13 @@ impl World {
     }
 
     pub fn pass(&mut self, seconds: i64) {
+        self.watch(seconds);
+        if self.batch == 0 || self.now / self.batch != (self.now - seconds) / self.batch {
+            self.told = self.minutes.clone();
+        }
+    }
+
+    fn watch(&mut self, seconds: i64) {
         self.now += seconds;
         let recent = |(_, at): &(String, i64)| self.counts && self.now - at <= 40;
         let Some((login, _)) = self.watched.clone().filter(recent) else {
@@ -116,13 +126,13 @@ impl World {
             None => self.campaigns.iter().filter(|c| c.game == live.game).find(open),
         };
         if let Some(campaign) = found.cloned() {
-            for (drop, required) in &campaign.drops {
-                if !self.claimed.contains(drop) {
+            let open = campaign.drops.iter().filter(|(d, _)| !self.claimed.contains(d));
+            for (drop, required) in open.take(if campaign.chained { 1 } else { usize::MAX }).collect::<Vec<_>>() {
+                {
                     let m = self.minutes.entry(drop.clone()).or_default();
                     *m = (*m + minutes).min(*required);
                 }
             }
-            self.crediting = Some(campaign.id);
         }
     }
 
@@ -135,14 +145,17 @@ impl World {
         let drops: Vec<Value> = c
             .drops
             .iter()
-            .map(|(id, required)| {
+            .enumerate()
+            .map(|(n, (id, required))| {
+                let before = (c.chained && n > 0).then(|| json!([{"id": c.drops[n - 1].0}]));
                 let late = u32::from(self.now < self.lags_until);
-                let minutes = self.minutes.get(id).copied().unwrap_or(0).saturating_sub(late);
+                let told = if self.batch == 0 { &self.minutes } else { &self.told };
+                let minutes = told.get(id).copied().unwrap_or(0).saturating_sub(late);
                 let claimed = self.claimed.contains(id);
                 let claim = (minutes >= *required && !claimed).then(|| format!("claim-{id}"));
                 let mut drop = json!({
                     "id": id, "name": format!("Drop {id}"), "startAt": time(self.now - 86400 * 3), "endAt": time(c.ends),
-                    "requiredMinutesWatched": required, "requiredSubs": 0, "preconditionDrops": null,
+                    "requiredMinutesWatched": required, "requiredSubs": 0, "preconditionDrops": before,
                     "benefitEdges": [{"benefit": {"id": format!("reward-{id}"), "name": "x", "distributionType": if c.badges { "BADGE" } else { "DIRECT_ENTITLEMENT" },
                         "imageAssetURL": "https://static-cdn.jtvnw.net/x.png"}}],
                 });
@@ -185,13 +198,15 @@ impl World {
                     self.campaigns.iter().filter(|c| self.touched(c)).map(|c| self.raw(c, true)).collect();
                 json!({"currentUser": {"inventory": {"dropCampaignsInProgress": mine, "gameEventDrops": []}}})
             }
-            "DropCurrentSessionContext" => {
-                let campaign = self.campaigns.iter().find(|c| Some(&c.id) == self.crediting.as_ref() && !self.silent);
-                let drop = campaign.and_then(|c| c.drops.iter().find(|(d, _)| !self.claimed.contains(d)));
-                let session = drop.map(|(d, required)| {
-                    json!({"dropID": d, "currentMinutesWatched": self.minutes.get(d).copied().unwrap_or(0), "requiredMinutesWatched": required})
-                });
-                json!({"currentUser": {"dropCurrentSession": session}})
+            "Progress" if self.inventory_status != 200 => return Err(self.inventory_status),
+            "Progress" => {
+                let lean = |c: &Campaign| {
+                    let c = self.raw(c, true);
+                    let drops = c["timeBasedDrops"].as_array().unwrap().iter();
+                    json!({"id": c["id"], "self": c["self"], "timeBasedDrops": drops.map(|d| json!({"id": d["id"], "self": d["self"]})).collect::<Vec<_>>()})
+                };
+                let mine = self.campaigns.iter().filter(|c| !self.silent && self.touched(c));
+                json!({"currentUser": {"inventory": {"dropCampaignsInProgress": mine.map(lean).collect::<Vec<_>>()}}})
             }
             "DropsPage_ClaimDropRewards" => {
                 let id = text(&v["input"]["dropInstanceID"]).replace("claim-", "");
