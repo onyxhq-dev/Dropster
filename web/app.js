@@ -296,7 +296,6 @@ function channels() {
   ];
 }
 
-const logLine = e => h('li', {}, h('time', {}, hour(e.at)), h('span', {}, e.text));
 
 function track(c) {
   let from = 0;
@@ -532,26 +531,49 @@ function catalogRows() {
   });
 }
 
+const PAGE = 25;
+let turned = {};
+
+function paged(id, title, all) {
+  const last = Math.max(0, Math.ceil(all.length / PAGE) - 1);
+  const at = (turned[id] = Math.min(turned[id] ?? 0, last));
+  const turn = (by, name, arrow) => h('button', {
+    type: 'button', class: 'small', data: { key: id + by }, 'aria-label': name, title: name, disabled: at + by < 0 || at + by > last,
+    onclick: () => {
+      turned[id] += by;
+      render();
+    },
+  }, icon(arrow));
+  const head = h('div', { class: 'turn' }, h('h2', {}, title),
+    last > 0 && [turn(-1, 'Newer', 'up'), h('span', { class: 'num' }, `${at + 1} of ${last + 1}`), turn(1, 'Older', 'down')]);
+  return [head, all.slice(at * PAGE, (at + 1) * PAGE)];
+}
+
 function claimed() {
-  const list = S.activity.filter(e => e.kind === 'claimed').map(e => {
+  const [head, page] = paged('claimed', 'Claimed drops', S.activity.filter(e => e.kind === 'claimed'));
+  const list = page.map(e => {
     const [, name, game] = e.text.match(/^Claimed (.*) \((.*)\)$/) ?? [, e.text, ''];
-    return h('li', {}, picture(e.image || running(game).flatMap(c => c.drops).find(d => d.name === name)?.image, 'pic', true), h('strong', { title: name }, name),
-      h('small', {}, game), h('small', {}, h('time', {}, `${day(e.at)}, ${hour(e.at)}`)));
+    const title = day(e.at);
+    const when = title === 'Today' ? `Today, ${hour(e.at)}` : title === 'Yesterday' ? title
+      : new Date(e.at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    return h('li', {}, picture(e.image || running(game).flatMap(c => c.drops).find(d => d.name === name)?.image || cover(running(game)[0]?.cover, 600), 'pic', true), h('strong', { title: name }, name),
+      h('small', {}, game), h('small', {}, h('time', { title: `${title}, ${hour(e.at)}` }, when)));
   });
-  return [h('h2', {}, 'Claimed drops'), list.length ? h('ul', { class: 'drops scroll num' }, list)
+  return [head, list.length ? h('ul', { class: 'drops scroll num' }, list)
     : h('p', { class: 'empty' }, 'None yet. Every drop you get shows up here.')];
 }
 
 function events() {
   if (!S.activity.length) return [h('h2', {}, 'Log'), h('p', { class: 'empty' }, 'Nothing has happened yet.')];
+  const [head, page] = paged('events', 'Log', S.activity);
   let last;
-  const lines = S.activity.map(e => {
+  const lines = page.map(e => {
     const title = day(e.at);
-    const head = title !== last && h('li', { class: 'day' }, title);
+    const first = title !== last && h('li', { class: 'day' }, title);
     last = title;
-    return [head, h('li', { class: e.kind }, h('time', {}, hour(e.at)), h('i'), h('span', {}, e.text))];
+    return [first, h('li', { class: e.kind }, h('time', {}, hour(e.at)), h('i'), h('span', {}, e.text))];
   });
-  return [h('h2', {}, 'Log'), h('ol', { class: 'scroll num' }, lines)];
+  return [head, h('ol', { class: 'num' }, lines)];
 }
 
 function go(id) {
@@ -560,7 +582,7 @@ function go(id) {
   localStorage.setItem('seat', id);
   source?.close();
   clearTimeout(retry);
-  [S, catalog, catalogFor, pending, found] = [null, null, undefined, null, {}];
+  [S, catalog, catalogFor, pending, found, turned] = [null, null, undefined, null, {}, {}];
   drawn.clear();
   scrollTo(0, 0);
   start();
@@ -689,10 +711,9 @@ function render() {
     const { campaign: id, drop, channel } = S.current ?? {};
     draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel], channels);
-    draw('log', S.activity.slice(0, 8), () => S.activity.slice(0, 8).map(logLine));
     draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
-    $('side').hidden = !S.account || !canMine();
+    $('channels').hidden = !S.account || !canMine();
   } else if (at === 'campaigns') {
     loadCatalog();
     draw('filter', [filter, catalogAt], filters);
@@ -700,8 +721,8 @@ function render() {
   } else if (at === 'activity') {
     loadCatalog();
     const today = new Date().toDateString();
-    draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today], claimed);
-    draw('events', [S.activity, today], events);
+    draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today, turned.claimed], claimed);
+    draw('events', [S.activity, today, turned.events], events);
   } else {
     draw('modes', S.mode, modes);
     $('list').hidden = !byList();
@@ -823,7 +844,7 @@ function spin(e) {
   rest = setTimeout(() => (goal = null), 400);
   row.scrollTo({ left: to, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
-for (const id of ['shelf', 'channels', 'claimed', 'events']) $(id).addEventListener('wheel', spin, { passive: false });
+for (const id of ['shelf', 'channels', 'claimed']) $(id).addEventListener('wheel', spin, { passive: false });
 $('notices').addEventListener('toggle', bell);
 $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);
