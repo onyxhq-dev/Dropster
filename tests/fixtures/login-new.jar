@@ -1,0 +1,46 @@
+{
+  "twitch.tv|": {
+    "unique_id": {
+      "key": "unique_id",
+      "value": "FAKEdeviceid0123456789abcdefABCD",
+      "coded_value": "FAKEdeviceid0123456789abcdefABCD",
+      "path": "/",
+      "domain": "twitch.tv",
+      "expires_timestamp": 2113000070.686553
+    }
+  },
+  "www.twitch.tv|": {
+    "server_session_id": {
+      "key": "server_session_id",
+      "value": "fakesession",
+      "coded_value": "fakesession",
+      "path": "/",
+      "domain": "www.twitch.tv",
+      "host_only": true
+    },
+    "unique_id": {
+      "key": "unique_id",
+      "value": "FAKEdeviceid0123456789abcdefABCD",
+      "coded_value": "FAKEdeviceid0123456789abcdefABCD",
+      "path": "/",
+      "domain": "www.twitch.tv",
+      "host_only": true
+    },
+    "auth-token": {
+      "key": "auth-token",
+      "value": "fake0token0fake0token0fake0tok",
+      "coded_value": "fake0token0fake0token0fake0tok",
+      "path": "/",
+      "domain": "www.twitch.tv",
+      "host_only": true
+    },
+    "persistent": {
+      "key": "persistent",
+      "value": "123456789",
+      "coded_value": "123456789",
+      "path": "/",
+      "domain": "www.twitch.tv",
+      "host_only": true
+    }
+  }
+}
