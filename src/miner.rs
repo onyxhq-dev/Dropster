@@ -495,7 +495,12 @@ impl Miner {
     }
 
     fn notice(&mut self, now: i64, rose: Vec<String>) {
-        let counting: Vec<String> = rose.into_iter().filter(|id| self.counts(id)).collect();
+        let Some(current) = &self.current else {
+            return;
+        };
+        let settled = now - current.since >= AHEAD;
+        let here = |id: &String| self.counts(id) && (settled || *id == current.campaign);
+        let counting: Vec<String> = rose.into_iter().filter(here).collect();
         let Some(current) = &mut self.current else {
             return;
         };
@@ -519,7 +524,7 @@ impl Miner {
         if risen(&current.campaign) {
             current.shown = current.campaign.clone();
         } else if !risen(&current.shown)
-            && now - current.since >= AHEAD
+            && settled
             && let Some((other, _)) = self.risen.first()
         {
             current.shown = other.clone();
@@ -1897,9 +1902,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_last_minute_of_the_channel_before_is_not_a_second_campaign() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(5 * MINUTE).await;
+        t.say(Command::Mine { campaign: "tarkov".into() }).await.unwrap();
+        t.world(|w| w.counts = false);
+        t.run(30).await;
+        t.world(|w| *w.minutes.get_mut("r1").unwrap() += 1);
+        t.run(90).await;
+        let s = t.state();
+        assert_eq!((s["mining"].clone(), t.noted("Twitch also counted")), (serde_json::json!(["tarkov"]), 0));
+        assert!(s["current"]["confirmed"].is_null());
+        let rust = s["campaigns"].as_array().unwrap().iter().find(|c| c["id"] == "rust").unwrap().clone();
+        assert_eq!(rust["drops"][0]["minutes"], t.world(|w| w.minutes["r1"]));
+    }
+
+    #[tokio::test]
     async fn a_second_campaign_that_counts_is_noted_once_and_stays_on_the_page() {
         let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
-        t.run(MINUTE).await;
+        t.run(3 * MINUTE).await;
         for n in 1..8 {
             let rose = if n % 2 == 0 { vec!["tarkov".into()] } else { vec!["rust".into(), "tarkov".into()] };
             t.miner.notice(t.now + n * MINUTE, rose);
