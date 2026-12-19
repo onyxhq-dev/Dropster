@@ -317,7 +317,7 @@ function hero() {
       h('p', { class: 'lead' }, S.signed_out ? said(S.signed_out) : t('You confirm a code on Twitch. Drop Miner never sees your password.')),
       problem,
       h('div', { class: 'acts' }, button(t('Get a code'), () => tell({ do: 'sign_in' })),
-        h('a', { class: 'act low', href: '#settings/accounts' }, t('Move from TwitchDropsMiner'))),
+        h('a', { class: 'act low', href: '/settings/accounts' }, t('Move from TwitchDropsMiner'))),
     ];
   }
   if (S.paused) {
@@ -334,7 +334,7 @@ function hero() {
       h('h1', {}, S.idle ? said(S.idle.text) : t('Getting ready')),
       canMine() && S.idle && h('p', { class: 'lead' }, t('Looking again {}.', timed('in', S.idle.next))),
       problem,
-      h('div', { class: 'acts' }, h('a', { class: 'act', href: '#settings' }, !byList() ? t('Change the mode') : S.games.length ? t('Change your games') : t('Choose games')),
+      h('div', { class: 'acts' }, h('a', { class: 'act', href: '/settings' }, !byList() ? t('Change the mode') : S.games.length ? t('Change your games') : t('Choose games')),
         canMine() && button(t('Look now'), () => tell({ do: 'refresh' }), 'act low')),
     ];
   }
@@ -437,7 +437,7 @@ function shelf() {
       h('div', { class: 'fill' }, h('i', { css: { '--p': Math.min(100, part).toFixed(1) + '%' } })));
   });
   return [h('h2', {}, t('Up next')), cards.length ? h('div', { class: 'shelf scroll' }, cards)
-    : h('p', { class: 'empty' }, t('Nothing else to earn for your games right now.'), ' ', h('a', { class: 'small', href: '#settings' }, byList() ? t('Add games') : t('Change the mode')))];
+    : h('p', { class: 'empty' }, t('Nothing else to earn for your games right now.'), ' ', h('a', { class: 'small', href: '/settings' }, byList() ? t('Add games') : t('Change the mode')))];
 }
 
 let catalog = null;
@@ -678,7 +678,7 @@ async function add() {
     const id = Number(await ask('/api/add', ''));
     await ask(`/api/command/${id}`, JSON.stringify({ do: 'sign_in' }));
     go(id);
-    location.hash = '#mining';
+    visit('/mining');
   } catch (e) {
     shut('people');
     toast(e.message);
@@ -738,7 +738,7 @@ function crewPart() {
       h('p', { class: 'dim' }, t('Every account mines at the same time, with its own games and mode. The page shows one of them.'),
         S.account?.imported && ` ${t('The login of {} was taken over from TwitchDropsMiner. It works until Twitch ends it, then you sign in with a code.', S.account.login)}`),
       accounts(),
-      !S.account && h('div', { class: 'acts' }, button(t('Get a code'), async () => (await tell({ do: 'sign_in' })) && (location.hash = '#mining')))),
+      !S.account && h('div', { class: 'acts' }, button(t('Get a code'), async () => (await tell({ do: 'sign_in' })) && visit('/mining')))),
     h('div', { class: 'block' }, h('h2', {}, t('Move from TwitchDropsMiner')),
       h('p', { class: 'dim' }, t('Close the original first, both would fight over the same drops. Then choose these two files from its folder: cookies.jar for the login, settings.json for your games.')),
       h('div', { class: 'acts' }, button(t('Choose files'), () => {
@@ -792,17 +792,23 @@ function foot() {
 }
 
 function page() {
-  const name = location.hash.slice(1).split('/')[0];
+  const name = location.pathname.split('/')[1];
   return PAGES.includes(name) ? name : 'mining';
 }
 function part() {
-  const name = location.hash.split('/')[1];
+  const name = location.pathname.split('/')[2];
   return PARTS.some(([id]) => id === name) ? name : 'mining';
+}
+
+function visit(address) {
+  if (address !== location.pathname) history.pushState(null, '', address);
+  scrollTo(0, 0);
+  render();
 }
 
 function tabs(open) {
   return PARTS.map(([id, name]) => h('button', {
-    type: 'button', 'aria-pressed': String(id === open), data: { key: id }, onclick: () => (location.hash = `#settings/${id}`),
+    type: 'button', 'aria-pressed': String(id === open), data: { key: id }, onclick: () => visit(`/settings/${id}`),
   }, t(name)));
 }
 
@@ -811,7 +817,7 @@ function render() {
   const at = page();
   for (const name of PAGES) $('page-' + name).hidden = name !== at;
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
+    if (a.pathname === '/' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
@@ -943,10 +949,17 @@ async function start() {
   };
 }
 
-addEventListener('hashchange', () => {
-  scrollTo(0, 0);
-  render();
+addEventListener('popstate', render);
+addEventListener('click', e => {
+  const to = e.target.closest('a[href^="/"]');
+  if (!to || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  visit(to.pathname);
 });
+if (location.pathname === '/') {
+  const old = location.hash.slice(1);
+  history.replaceState(null, '', PAGES.includes(old.split('/')[0]) ? `/${old}` : '/mining');
+}
 let goal = null;
 let rest;
 function spin(e) {

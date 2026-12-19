@@ -46,6 +46,8 @@ const FILES: [(&str, &str, &[u8]); 9] = [
     ("/lang/fr.json", "application/json", include_bytes!("../web/lang/fr.json")),
 ];
 
+const PAGES: [&str; 5] = ["/mining", "/campaigns", "/activity", "/settings", "/settings/{part}"];
+
 pub struct Web {
     pub password: Option<String>,
     pub crew: Arc<Crew>,
@@ -154,7 +156,8 @@ pub fn router(web: Web, dir: &Path) -> Result<Router> {
         .route("/api/open", post(open))
         .route("/health", get(health))
         .merge(inside);
-    for (path, kind, body) in FILES {
+    let (_, kind, body) = FILES[0];
+    for (path, kind, body) in FILES.into_iter().chain(PAGES.map(|path| (path, kind, body))) {
         let keep = if kind == "font/woff2" { "max-age=31536000, immutable" } else { "no-cache" };
         let answer = move || async move { ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep)], body) };
         router = router.route(path, get(answer));
@@ -433,6 +436,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn every_page_has_its_own_address() {
+        let page = page(&temp_dir(), Some("right")).await;
+        for path in ["/", "/mining", "/campaigns", "/activity", "/settings", "/settings/accounts"] {
+            let answer = page.client.get(format!("{}{path}", page.at)).send().await.unwrap();
+            assert_eq!(answer.status(), 200, "{path}");
+            assert_eq!(answer.text().await.unwrap(), include_str!("../web/index.html"), "{path}");
+        }
+        let answer = page.client.get(format!("{}/nothing", page.at)).send().await.unwrap();
+        assert_eq!(answer.status(), 404);
     }
 
     #[tokio::test]
