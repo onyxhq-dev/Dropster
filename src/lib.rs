@@ -10,3 +10,4 @@ pub mod progress;
 pub mod store;
 pub mod twitch;
 pub mod watch;
+pub mod web;
