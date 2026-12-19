@@ -38,7 +38,8 @@ input::placeholder{color:rgba(255,255,255,.6)}
 svg{fill:none;stroke:currentColor;stroke-width:1.800;stroke-linecap:round;stroke-linejoin:round;width:21px;height:21px;flex:none;display:block}
 nav{flex:1 0 auto;display:flex;flex-direction:column;gap:4px}
 nav>*{position:relative;display:flex;gap:13px;align-items:center;padding:12px;border-radius:14px;font-weight:600;font-size:16px;color:var(--dim)}
-nav>:hover{color:#fff;background:#17171a}
+@media (hover:hover){nav>:hover{color:#fff;background:#17171a}}
+nav,.filter{-webkit-tap-highlight-color:transparent}
 #bell{margin-top:auto;gap:11px;anchor-name:--bell}
 #bell svg{margin:0 7.500px}
 body:has(#notices:popover-open) #bell{color:#fff;background:#17171a}
