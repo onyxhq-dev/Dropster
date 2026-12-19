@@ -49,5 +49,6 @@ Linked means the game account is connected to Twitch. Badges and emotes need no 
 - Click your name at the bottom of the side bar to add more Twitch accounts, to change between them or to sign out. On a phone this is under Settings. Every account mines at the same time, with its own games and mode.
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
 - While you watch Twitch yourself, pause it under Settings.
+- The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings.
 - Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it. More accounts are in `accounts`, one folder each.
 - Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.

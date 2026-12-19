@@ -34,13 +34,16 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const FILES: [(&str, &str, &[u8]); 6] = [
+const FILES: [(&str, &str, &[u8]); 9] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
     ("/style.css", "text/css; charset=utf-8", include_bytes!("../web/style.css")),
     ("/onest.woff2", "font/woff2", include_bytes!("../web/onest.woff2")),
     ("/icon.svg", "image/svg+xml", include_bytes!("../web/icon.svg")),
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
+    ("/lang/de.json", "application/json", include_bytes!("../web/lang/de.json")),
+    ("/lang/es.json", "application/json", include_bytes!("../web/lang/es.json")),
+    ("/lang/fr.json", "application/json", include_bytes!("../web/lang/fr.json")),
 ];
 
 pub struct Web {
@@ -345,6 +348,100 @@ mod tests {
         async fn signed_in(&self, cookie: &str) -> bool {
             let hello = self.get("/api/hello").header("cookie", cookie).send().await.unwrap().text().await.unwrap();
             hello.contains("\"signed_in\":true")
+        }
+    }
+
+    const LANGUAGES: [&str; 3] = ["de", "fr", "es"];
+
+    fn language(name: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(format!("web/lang/{name}.json")).unwrap()).unwrap()
+    }
+
+    fn quoted(code: &str) -> Vec<String> {
+        let (mut found, mut rest) = (vec![], code);
+        while let Some(start) = rest.find(['\'', '"', '`']) {
+            let mark = rest[start..].chars().next().unwrap();
+            let Some(end) = rest[start + 1..].find(mark) else { break };
+            found.push(rest[start + 1..start + 1 + end].to_owned());
+            rest = &rest[start + end + 2..];
+        }
+        found
+    }
+
+    fn first_part(code: &str) -> &str {
+        let (mut depth, mut mark) = (0, None);
+        for (i, c) in code.char_indices() {
+            match (mark, c) {
+                (Some(m), _) if m == c => mark = None,
+                (Some(_), _) => {}
+                (None, '\'' | '"' | '`') => mark = Some(c),
+                (None, '(' | '[') => depth += 1,
+                (None, ',' | ')') if depth == 0 => return &code[..i],
+                (None, ')' | ']') => depth -= 1,
+                _ => {}
+            }
+        }
+        code
+    }
+
+    fn texts_of_the_page() -> Vec<String> {
+        let script = include_str!("../web/app.js");
+        let mut texts = vec![];
+        for (i, _) in script.match_indices("t(") {
+            if !script[..i].ends_with(|c: char| c.is_alphanumeric() || "._$".contains(c)) {
+                texts.extend(quoted(first_part(&script[i + 2..])));
+            }
+        }
+        for list in ["const MODES = [", "const FILTERS = ["] {
+            let start = script.find(list).unwrap();
+            let end = start + script[start..].find("];").unwrap();
+            texts.extend(quoted(&script[start..end]).into_iter().filter(|t| t.starts_with(char::is_uppercase)));
+        }
+        let page = include_str!("../web/index.html").split_once("<body>").unwrap().1;
+        for piece in page.split('<').filter_map(|p| p.split_once('>')) {
+            texts.push(piece.1.trim().to_owned());
+            for name in [" title=\"", " placeholder=\"", " aria-label=\""] {
+                texts.extend(piece.0.split_once(name).map(|(_, t)| t.split('"').next().unwrap().to_owned()));
+            }
+        }
+        texts.retain(|t| !t.is_empty() && t != "Drop Miner");
+        texts
+    }
+
+    #[test]
+    fn every_text_of_the_page_is_there_in_every_language() {
+        let texts = texts_of_the_page();
+        assert!(texts.len() > 140, "{}", texts.len());
+        for name in LANGUAGES {
+            let words = language(name);
+            let missing: Vec<_> = texts.iter().filter(|t| !words["page"][t.as_str()].is_string()).collect();
+            assert!(missing.is_empty(), "{name}: {missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_translation_keeps_the_gaps_for_names_and_numbers() {
+        let first = language(LANGUAGES[0]);
+        for name in LANGUAGES {
+            let words = language(name);
+            for part in ["page", "said"] {
+                let keys = |v: &Value| v[part].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+                assert_eq!(keys(&words), keys(&first), "{name}");
+                for (text, other) in words[part].as_object().unwrap() {
+                    let gaps = |t: &str| t.matches("{}").count();
+                    assert_eq!(gaps(text), gaps(other.as_str().unwrap()), "{name}: {text}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_languages_are_served() {
+        let page = page(&temp_dir(), Some("right")).await;
+        for name in LANGUAGES {
+            let answer = page.client.get(format!("{}/lang/{name}.json", page.at)).send().await.unwrap();
+            assert_eq!(answer.status(), 200, "{name}");
+            assert_eq!(serde_json::from_slice::<Value>(&answer.bytes().await.unwrap()).unwrap(), language(name));
         }
     }
 
