@@ -1,0 +1,11 @@
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"
+#EXTINF:2.000,Amazon
+https://video.example/ad1.ts
+#EXTINF:2.000,live
+seg2.ts
+#EXTINF:2.000,live
+https://video.example/seg3.ts
+#EXT-X-TWITCH-PREFETCH:https://video.example/seg4.ts
