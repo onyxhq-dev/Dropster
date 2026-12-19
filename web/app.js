@@ -16,6 +16,8 @@ let skew = 0;
 let lostAt = null;
 let filter = 'linked';
 let found = {};
+let served = [];
+let pending = null;
 
 const now = () => lostAt ?? Date.now() / 1000 + skew;
 
@@ -61,7 +63,7 @@ function draw(id, data, make) {
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key;
   const { scrollLeft: left, scrollTop: top } = box.querySelector('.scroll') ?? {};
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
-  if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
   if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
@@ -167,7 +169,17 @@ const button = (text, act, className = 'act', key = text) =>
   h('button', { type: 'button', class: className, data: { key }, onclick: act }, text);
 const link = (text, address, className = 'act') =>
   /^https:\/\//.test(address ?? '') && h('a', { class: className, href: address, target: '_blank', rel: 'noreferrer' }, text);
-const saveGames = games => tell({ do: 'games', games });
+async function saveGames(games) {
+  S.games = pending = games;
+  render();
+  const ok = await tell({ do: 'games', games });
+  if (pending === games) {
+    pending = null;
+    if (!ok) S.games = served;
+    render();
+  }
+  return ok;
+}
 
 const artwork = () => (S.account && !S.paused && canMine() && (currentCampaign() ?? campaign(S.queue[0]))?.cover) || '';
 
@@ -304,7 +316,8 @@ let catalogAt = 0;
 let catalogFor;
 
 async function loadCatalog() {
-  const version = `${S.next} ${S.linked_at} ${S.account?.login}`;
+  const claimed = S.activity.find(e => e.kind === 'claimed')?.at;
+  const version = `${S.next} ${S.linked_at} ${claimed} ${S.account?.login}`;
   if (catalogFor === version) return;
   catalogFor = version;
   try {
@@ -360,7 +373,7 @@ function picked() {
       dragged = null;
       const games = [...$('picked').querySelectorAll('li')].map(li => li.dataset.game);
       drawn.delete('picked');
-      saveGames(games).then(ok => ok || render());
+      saveGames(games);
     },
   }, picture(cover(running(game)[0]?.cover, 150), 'cover', true), h('div', {}, h('b', {}, game), h('small', {}, gameState(game))),
     h('div', { class: 'tools' },
@@ -637,6 +650,8 @@ async function start() {
   const source = new EventSource('/api/state');
   source.onmessage = e => {
     S = JSON.parse(e.data);
+    served = S.games;
+    S.games = pending ?? served;
     connected(true);
     $('gate').hidden = true;
     $('app').hidden = false;
@@ -657,7 +672,7 @@ let goal = null;
 let rest;
 $('shelf').addEventListener('wheel', e => {
   const row = e.target.closest('.shelf');
-  if (!row || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  if (!row || !e.cancelable || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
   const from = goal ?? row.scrollLeft;
   const to = Math.min(row.scrollWidth - row.clientWidth, Math.max(0, from + e.deltaY * (e.deltaMode ? 40 : 1)));
   if (Math.abs(to - from) < 1) return;
@@ -670,5 +685,8 @@ $('shelf').addEventListener('wheel', e => {
 $('notices').addEventListener('toggle', bell);
 $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);
-setInterval(tick, 1000);
+(function beat() {
+  tick();
+  setTimeout(beat, 1020 - ((now() * 1000) % 1000));
+})();
 start();
