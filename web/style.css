@@ -137,11 +137,17 @@ nav [aria-current] svg{color:var(--k)}
 .tools button:hover:not(:disabled){background:#26262a;color:#fff}
 .tools button:disabled{opacity:.3;cursor:default}
 .catalog{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:0 44px}
-.catalog>li{display:grid;grid-template-columns:66px minmax(0,1fr);gap:4px 16px;padding:18px 0;border-top:1px solid var(--line);align-content:start}
+.catalog>li{display:grid;grid-template:minmax(31px,auto) 1fr/66px minmax(0,1fr) auto;gap:4px 16px;padding:18px 0;border-top:1px solid var(--line);align-content:start}
 .catalog .cover{width:66px;height:88px;border-radius:9px;grid-row:1/3}
-.catalog h3{align-self:center}
+.catalog h3,.catalog>li>.small{align-self:center}
 .camp{grid-column:2/-1;display:grid;gap:12px}
-.camp .small{justify-self:start;margin-top:6px}
+.camp .small{margin-top:6px}
+.camp details>div{margin-top:12px}
+.camp summary{display:inline-flex;align-items:center;gap:9px;padding:4px 0;font-size:14px;font-weight:600;cursor:pointer;list-style:none}
+.camp summary::-webkit-details-marker{display:none}
+.camp summary::after{content:"";width:6px;height:6px;border:solid;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+.camp [open]>summary::after{transform:translateY(2px) rotate(225deg)}
+.camp summary:hover{text-decoration:underline}
 .gifts{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;align-items:center}
 .gifts .pic{width:34px;height:34px;border-radius:7px}
 .gifts .got{outline:2px solid #6fe6a8;outline-offset:-2px}

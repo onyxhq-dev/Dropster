@@ -374,6 +374,7 @@ async function loadCatalog() {
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const isPicked = game => S.games.some(g => same(g, game));
 const linkOf = c => (c.free || c.linked ? 'linked' : c.linked === false ? 'not' : 'unknown');
+const linkPage = c => linkOf(c) === 'not' && !/^https:\/\/(www\.)?twitch\.tv\/?$/.test(c.link_url) && c.link_url;
 const running = game => (catalog ?? S.campaigns).filter(c => same(c.game, game));
 
 function gameState(game) {
@@ -475,6 +476,20 @@ function noCampaign() {
   return filter === 'linked' ? 'No running campaign for a game you have linked.' : 'Every running campaign is for a game you have linked.';
 }
 
+function entry(c, page) {
+  const drops = timedDrops(c);
+  return h('div', {},
+    h('small', {}, `${c.name}. `, timed('ends', c.ends), drops.length ? `. ${long(drops.at(-1).required * 60)} in total.` : '. Not earned by watching.',
+      c.free && !c.linked && ' Needs no linked account.'),
+    drops.length > 0 && h('div', { class: 'gifts' }, drops.slice(0, 8).map(d => {
+      const pic = picture(d.image, 'pic' + (d.claimed ? ' got' : ''), true);
+      pic.title = `${d.name}, ${d.claimed ? 'claimed' : d.required + ' min'}`;
+      return pic;
+    }), drops.length > 8 && h('small', {}, `and ${drops.length - 8} more`)),
+    linkPage(c) !== page && link('Link account', linkPage(c), 'small'));
+}
+
+const opened = new Set();
 function catalogRows() {
   if (!catalog) return h('li', { class: 'empty' }, 'Reading the list.');
   const words = $('search').value.trim().toLowerCase();
@@ -482,20 +497,15 @@ function catalogRows() {
   for (const c of catalog.filter(c => filter === 'all' || linkOf(c) === filter)) games.set(c.game, [...(games.get(c.game) ?? []), c]);
   const rows = [...games].filter(([game]) => game.toLowerCase().includes(words)).sort(([a], [b]) => a.localeCompare(b, 'en'));
   if (!rows.length) return h('li', { class: 'empty' }, noCampaign());
-  return rows.map(([game, list]) => h('li', {}, picture(cover(list[0].cover, 150), 'cover', true), h('h3', {}, game),
-    h('div', { class: 'camp' }, list.map(c => {
-      const drops = timedDrops(c);
-      return h('div', {},
-        h('small', {}, `${c.name}. `, timed('ends', c.ends), drops.length ? `. ${long(drops.at(-1).required * 60)} in total.` : '. Not earned by watching.'),
-        h('div', { class: 'gifts' }, drops.slice(0, 8).map(d => {
-          const pic = picture(d.image, 'pic' + (d.claimed ? ' got' : ''), true);
-          pic.title = `${d.name}, ${d.claimed ? 'claimed' : d.required + ' min'}`;
-          return pic;
-        }), drops.length > 8 && h('small', {}, `and ${drops.length - 8} more`)),
-        linkOf(c) === 'not' && link('Link account', c.link_url, 'small'),
-        S.account && linkOf(c) === 'unknown' && h('small', {}, 'Twitch does not say yet whether you have linked it.'),
-        c.free && !c.linked && h('small', {}, 'Needs no linked account.'));
-    }))));
+  return rows.map(([game, list]) => {
+    const page = list.map(linkPage).find(Boolean);
+    const [first, second, ...more] = list.sort((a, b) => !timedDrops(a).length - !timedDrops(b).length).map(c => entry(c, page));
+    return h('li', {}, picture(cover(list[0].cover, 150), 'cover', true), h('h3', {}, game), link('Link account', page, 'small'),
+      h('div', { class: 'camp' }, S.account && list.some(c => linkOf(c) === 'unknown') && h('small', {}, 'Twitch does not say yet whether you have linked it.'),
+        first, second,
+        more.length > 0 && h('details', { open: opened.has(game), ontoggle: e => opened[e.currentTarget.open ? 'add' : 'delete'](game) },
+          h('summary', { data: { key: 'more' + game } }, `${more.length} more campaign${more.length > 1 ? 's' : ''}`), more)));
+  });
 }
 
 function events() {
