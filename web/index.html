@@ -61,17 +61,24 @@
     </section>
     <section id="page-settings" class="settings" hidden>
       <h1>Settings</h1>
-      <div class="block">
-        <h2 id="modes-title">Modes</h2>
-        <div id="modes" class="modes" role="radiogroup" aria-labelledby="modes-title"></div>
-        <div id="list" class="list" hidden>
-          <div id="picked"></div>
-          <h3>Add games</h3>
-          <input id="wanted" type="search" placeholder="Search games" aria-label="Search games to add" autocomplete="off">
-          <ul id="add" class="games"></ul>
+      <div id="tabs" class="filter tabs" role="group" aria-label="Settings"></div>
+      <div id="part-mining" class="part">
+        <div class="block">
+          <h2 id="modes-title">Modes</h2>
+          <div id="modes" class="modes" role="radiogroup" aria-labelledby="modes-title"></div>
         </div>
+        <div id="list" class="list" hidden>
+          <div id="picked" class="block"></div>
+          <div class="block">
+            <h2>Add games</h2>
+            <input id="wanted" type="search" placeholder="Search games" aria-label="Search games to add" autocomplete="off">
+            <ul id="add" class="games"></ul>
+          </div>
+        </div>
+        <div id="pause" class="block"></div>
       </div>
-      <div id="options"></div>
+      <div id="part-accounts" class="part" hidden></div>
+      <div id="part-general" class="part" hidden></div>
     </section>
   </main>
 </div>

@@ -183,18 +183,18 @@ nav [aria-current] svg{color:var(--k)}
 .events time{color:var(--dim)}
 .events i{width:8px;height:8px;border-radius:50%;background:#6c6c72}
 .events .claimed i{background:#4fdc93}.events .switched i{background:#7aa2ff}.events .problem i{background:#f0bd55}
-.settings{max-width:820px}
+.part{max-width:820px}
+.tabs{width:fit-content;margin:24px 0 6px}
 .block{padding:26px 0;border-top:1px solid var(--line)}
-h1+.block{border-top:0}
+.part>.block:first-child{border-top:0}
 .modes{display:grid;gap:4px;margin:12px 0 0 -14px}
 .mode{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 14px;align-items:center;padding:12px 14px;border-radius:14px;cursor:pointer}
 .mode:hover{background:#17171a}
 .mode:has(:checked){background:var(--raise)}
 .mode input{width:20px;height:20px;margin:0;accent-color:#fff}
 .mode small{grid-column:2;font-size:15px;color:var(--dim)}
-.list{margin-top:26px}
-.list>h3{margin:26px 0 10px}
-.list>input{display:block}
+.list{display:contents}
+.list input{display:block;margin:14px 0 10px}
 .block p{margin-top:6px;max-width:60ch}
 .block .acts{margin-top:16px}
 .found{background:#17171a;border-radius:14px;padding:16px 18px;margin-top:16px}
@@ -210,9 +210,9 @@ h1+.block{border-top:0}
 .toast:empty{display:none}
 
 @media (min-width:1501px){
-  .settings{max-width:none;display:grid;grid-template-columns:minmax(0,820px) minmax(0,620px);gap:0 72px;align-items:start}
-  .settings h1{grid-column:1/-1}
-  #options .block:first-child{border-top:0}
+  .part{max-width:none;display:grid;grid-template-columns:repeat(2,minmax(0,740px));gap:0 72px;align-items:start}
+  .part>.block{border-top:0}
+  #pause{grid-area:1/2}
 }
 @media (max-width:1500px){
   .drops{grid-template-columns:repeat(5,minmax(0,1fr))}
@@ -268,7 +268,7 @@ h1+.block{border-top:0}
   .shelf,.drops{margin-right:-16px;padding-right:16px}
   .head{flex-direction:column;align-items:stretch}
   .filter button{flex:1;padding:8px min(16px,2.400vw);text-align:center;font-size:min(1em,3.700vw)}
-  .langs{width:auto}
+  .langs,.tabs{width:auto}
   input[type=search]{max-width:none}
   .toast{bottom:104px;width:max-content}
 }

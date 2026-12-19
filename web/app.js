@@ -8,6 +8,7 @@ const MODES = [
   ['ending_soonest', 'Ending soonest', 'Every game you have linked. The campaign that ends first goes first.'],
   ['priority_list', 'Priority list only', 'Only the games you pick, in your order.'],
 ];
+const PARTS = [['mining', 'Mining'], ['accounts', 'Accounts'], ['general', 'General']];
 const FILTERS = [['linked', 'Linked'], ['not', 'Not linked'], ['all', 'All']];
 const LANGS = { en: ['English', 'en-GB'], de: ['Deutsch', 'de-DE'], fr: ['Fran\u00e7ais', 'fr-FR'], es: ['Espa\u00f1ol', 'es-ES'] };
 let lang = [localStorage.getItem('lang'), ...navigator.languages].map(l => l?.slice(0, 2)).find(l => LANGS[l]) ?? 'en';
@@ -316,7 +317,7 @@ function hero() {
       h('p', { class: 'lead' }, S.signed_out ? said(S.signed_out) : t('You confirm a code on Twitch. Drop Miner never sees your password.')),
       problem,
       h('div', { class: 'acts' }, button(t('Get a code'), () => tell({ do: 'sign_in' })),
-        h('a', { class: 'act low', href: '#settings' }, t('Move from TwitchDropsMiner'))),
+        h('a', { class: 'act low', href: '#settings/accounts' }, t('Move from TwitchDropsMiner'))),
     ];
   }
   if (S.paused) {
@@ -512,9 +513,9 @@ function picked() {
       tool('up', game, t('Move up'), () => move(i, i - 1), i === 0),
       tool('down', game, t('Move down'), () => move(i, i + 1), i === S.games.length - 1),
       tool('remove', game, t('Remove'), () => saveGames(S.games.filter(g => g !== game))))));
-  return [h('h3', {}, t('Your games')), rows.length
+  return [h('h2', {}, t('Your games')), rows.length
     ? [h('p', { class: 'dim' }, t('The first one that can be earned is mined. Drag to change the order.')), h('ul', { class: 'games' }, rows)]
-    : h('p', { class: 'empty' }, t('None yet. Add the games you want drops for below.'))];
+    : h('p', { class: 'empty' }, t('None yet. Add the games you want drops for.'))];
 }
 
 function addable() {
@@ -725,7 +726,7 @@ async function readFiles(files) {
   render();
 }
 
-function options() {
+function crewPart() {
   const games = found.games;
   const take = list => async () => {
     const [of, mine] = [seat, found];
@@ -754,9 +755,19 @@ function options() {
           h('div', { class: 'acts' }, button(S.games.length ? t('Replace my games') : t('Use these games'), take(games)),
             S.games.length > 0 && button(t('Add to my games'), take([...S.games, ...games.filter(g => !isPicked(g))]), 'act low'))]
         : h('p', {}, t('The list of games in this settings.json is empty.')))),
-    h('div', { class: 'block' }, h('h2', {}, t('Mining')),
-      h('p', { class: 'dim' }, S.paused ? t('Paused, nothing is being watched.') : t('Running. Pause it when you want to watch Twitch yourself.')),
-      h('div', { class: 'acts' }, S.paused ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), () => tell({ do: 'pause' }), 'act low'))),
+  ];
+}
+
+function pauser() {
+  return [
+    h('h2', {}, t('Mining')),
+    h('p', { class: 'dim' }, S.paused ? t('Paused, nothing is being watched.') : t('Running. Pause it when you want to watch Twitch yourself.')),
+    h('div', { class: 'acts' }, S.paused ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), () => tell({ do: 'pause' }), 'act low')),
+  ];
+}
+
+function generalPart() {
+  return [
     h('div', { class: 'block' }, h('h2', {}, t('Language')),
       h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Language') }, Object.entries(LANGS).map(([id, [name]]) => h('button', {
         type: 'button', lang: id, 'aria-pressed': String(id === lang), data: { key: 'lang' + id }, onclick: () => change(id),
@@ -781,8 +792,18 @@ function foot() {
 }
 
 function page() {
-  const name = location.hash.slice(1);
+  const name = location.hash.slice(1).split('/')[0];
   return PAGES.includes(name) ? name : 'mining';
+}
+function part() {
+  const name = location.hash.split('/')[1];
+  return PARTS.some(([id]) => id === name) ? name : 'mining';
+}
+
+function tabs(open) {
+  return PARTS.map(([id, name]) => h('button', {
+    type: 'button', 'aria-pressed': String(id === open), data: { key: id }, onclick: () => (location.hash = `#settings/${id}`),
+  }, t(name)));
 }
 
 function render() {
@@ -816,14 +837,21 @@ function render() {
     draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today, turned.claimed], claimed);
     draw('events', [S.activity, today, turned.events], events);
   } else {
-    draw('modes', S.mode, modes);
-    $('list').hidden = !byList();
-    if (byList()) {
-      loadCatalog();
-      if (!dragged) draw('picked', [S.games, catalogAt], picked);
-      draw('add', [S.games, catalogAt, $('wanted').value], addable);
+    const open = part();
+    draw('tabs', open, () => tabs(open));
+    for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
+    if (open === 'accounts') draw('part-accounts', [people, S.account, S.offer, S.games, found], crewPart);
+    else if (open === 'general') draw('part-general', S.version, generalPart);
+    else {
+      draw('modes', S.mode, modes);
+      draw('pause', S.paused, pauser);
+      $('list').hidden = !byList();
+      if (byList()) {
+        loadCatalog();
+        if (!dragged) draw('picked', [S.games, catalogAt], picked);
+        draw('add', [S.games, catalogAt, $('wanted').value], addable);
+      }
     }
-    draw('options', [people, S.account, S.offer, S.paused, S.games, found], options);
   }
   tick();
 }

@@ -392,7 +392,7 @@ mod tests {
                 texts.extend(quoted(first_part(&script[i + 2..])));
             }
         }
-        for list in ["const MODES = [", "const FILTERS = ["] {
+        for list in ["const MODES = [", "const PARTS = [", "const FILTERS = ["] {
             let start = script.find(list).unwrap();
             let end = start + script[start..].find("];").unwrap();
             texts.extend(quoted(&script[start..end]).into_iter().filter(|t| t.starts_with(char::is_uppercase)));
