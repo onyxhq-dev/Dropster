@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::account::{self, ANDROID, Account, DeviceCode, TV};
-use crate::campaign::{self, Campaign, Channel, Inventory, claimable, merge, moved};
+use crate::campaign::{self, Campaign, Channel, Claim, Inventory, claimable, merge, moved};
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::progress::{Step, Tracker};
-use crate::store::{Kind, Store};
+use crate::store::{Kind, Mode, Store};
 use crate::twitch::{List, Session, Twitch};
 use crate::watch::{Poll, Watch};
 
@@ -43,6 +43,9 @@ pub enum Command {
     SignOut,
     Games {
         games: Vec<String>,
+    },
+    Mode {
+        mode: Mode,
     },
     Mine {
         campaign: String,
@@ -133,6 +136,9 @@ pub struct Miner {
     public: Vec<Campaign>,
     inventory: Option<Inventory>,
     all: Vec<Campaign>,
+    links: HashMap<String, bool>,
+    linked_at: i64,
+    held: Vec<Claim>,
     twitch: Option<Rc<Twitch>>,
     code: Option<Code>,
     offer: Option<Account>,
@@ -169,6 +175,9 @@ impl Miner {
             list,
             public,
             inventory: None,
+            links: HashMap::new(),
+            linked_at: 0,
+            held: Vec::new(),
             twitch,
             code: None,
             offer: None,
@@ -214,7 +223,7 @@ impl Miner {
             for job in [&mut self.lists, &mut self.look, &mut self.choose, &mut self.poll, &mut self.login] {
                 job.due = now;
             }
-            (self.listed, self.checked, self.panel_at) = (0, 0, 0);
+            (self.listed, self.checked, self.panel_at, self.linked_at) = (0, 0, 0, 0);
         }
         self.last = now;
 
@@ -314,6 +323,9 @@ impl Miner {
         self.choose = Job::default();
         self.poll = Job::default();
         self.attempts.clear();
+        self.links.clear();
+        self.held.clear();
+        self.linked_at = 0;
         self.rebuild();
     }
 
@@ -401,8 +413,15 @@ impl Miner {
         }
         let inventory = twitch.inventory().await?;
         let rose = if self.inventory.is_some() { moved(&self.all, &inventory) } else { Vec::new() };
-        let claims = claimable(&inventory, now);
-        self.store.settings.claimed.retain(|_, ends| *ends > now - REMEMBER);
+        let (held, claims): (Vec<_>, Vec<_>) = claimable(&inventory, now).into_iter().partition(|c| c.held);
+        let claimed = &mut self.store.settings.claimed;
+        claimed.retain(|_, ends| *ends > now - REMEMBER);
+        let known = claimed.len();
+        claimed.retain(|id, _| !held.iter().any(|h| h.drop_id == *id));
+        if claimed.len() != known {
+            self.store.save()?;
+        }
+        self.held = held;
         self.inventory = Some(inventory);
         self.rebuild();
         self.notice(now, rose);
@@ -431,11 +450,14 @@ impl Miner {
                 self.store.note(now, Kind::Problem, &text);
             }
         }
+        if now - self.linked_at >= REFRESH {
+            self.read_links(now, &twitch).await?;
+        }
         self.rebuild();
 
         let open = |id: &String| {
             let mut drops = self.all.iter().flat_map(|c| &c.drops);
-            drops.any(|d| d.id == *id && !d.claimed)
+            drops.any(|d| d.id == *id && !d.claimed) && !self.held.iter().any(|h| h.drop_id == *id)
         };
         self.wanted = self.wanted.take().filter(open);
         if refused || self.wanted.is_some() {
@@ -446,9 +468,23 @@ impl Miner {
         Ok(now + REFRESH)
     }
 
+    async fn read_links(&mut self, now: i64, twitch: &Twitch) -> Result<()> {
+        let first = |c: &Campaign| candidates(c, &[]).into_iter().next().map(|c| c.login);
+        let mut logins: Vec<String> = self.all.iter().filter_map(first).collect();
+        logins.sort();
+        logins.dedup();
+        match twitch.links(&logins).await {
+            Ok(links) => self.links.extend(links),
+            Err(e) if e.retryable() || matches!(e, Error::Login) => return Err(e),
+            Err(_) => self.store.note(now, Kind::Problem, "Twitch does not say which games are linked right now"),
+        }
+        self.linked_at = now;
+        Ok(())
+    }
+
     fn rebuild(&mut self) {
         let empty = Inventory::default();
-        self.all = merge(self.public.clone(), self.inventory.as_ref().unwrap_or(&empty));
+        self.all = merge(self.public.clone(), self.inventory.as_ref().unwrap_or(&empty), &self.links);
         for drop in self.all.iter_mut().flat_map(|c| &mut c.drops) {
             drop.claimed |= self.store.settings.claimed.contains_key(&drop.id);
         }
@@ -479,7 +515,14 @@ impl Miner {
     }
 
     fn picked(&self, c: &Campaign) -> bool {
-        self.store.settings.games.iter().any(|g| same(g, &c.game.name))
+        match self.store.settings.mode {
+            Mode::PriorityList => self.place(c).is_some(),
+            _ => c.linked == Some(true) || c.drops.iter().any(|d| d.required > 0 && d.free()),
+        }
+    }
+
+    fn place(&self, c: &Campaign) -> Option<usize> {
+        self.store.settings.games.iter().position(|g| same(g, &c.game.name))
     }
 
     fn counts(&self, id: &str) -> bool {
@@ -491,13 +534,12 @@ impl Miner {
     }
 
     fn order(&self, now: i64) -> Vec<&Campaign> {
-        let mut order = Vec::new();
-        for game in &self.store.settings.games {
-            let mut of: Vec<&Campaign> =
-                self.all.iter().filter(|c| same(game, &c.game.name) && self.possible(c, now)).collect();
-            of.sort_by_key(|c| c.ends_at);
-            order.extend(of);
-        }
+        let mut order: Vec<&Campaign> = self.all.iter().filter(|c| self.picked(c) && self.possible(c, now)).collect();
+        order.sort_by_cached_key(|c| match self.store.settings.mode {
+            Mode::PriorityList => (self.place(c).map_or(0, |n| n as i64), c.ends_at),
+            Mode::EndingSoonest => (c.ends_at, 0),
+            Mode::LowAvailability => (c.spare(now), c.ends_at),
+        });
         order
     }
 
@@ -779,6 +821,14 @@ impl Miner {
                 self.store.save().map_err(plain)?;
                 self.choose.due = now;
             }
+            Command::Mode { mode } => {
+                if let Some(current) = &mut self.current {
+                    current.by_hand = false;
+                }
+                self.store.settings.mode = mode;
+                self.store.save().map_err(plain)?;
+                self.choose.due = now;
+            }
             Command::Mine { campaign } => {
                 let campaign = self.ready(&campaign, now)?;
                 self.attempts.remove(&campaign.id);
@@ -818,7 +868,7 @@ impl Miner {
                 if now - self.listed >= LIST_PAUSE {
                     self.lists.due = now;
                 }
-                (self.look.due, self.choose.due) = (now, now);
+                (self.look.due, self.choose.due, self.linked_at) = (now, now, 0);
                 return Ok("Reading the list again".into());
             }
             Command::Catalog => {
@@ -875,7 +925,8 @@ impl Miner {
     }
 
     fn why(&self, now: i64) -> String {
-        if self.store.settings.games.is_empty() {
+        let by_list = self.store.settings.mode == Mode::PriorityList;
+        if by_list && self.store.settings.games.is_empty() {
             return "Pick the games you want drops for".into();
         }
         if self.inventory.is_none() {
@@ -883,7 +934,8 @@ impl Miner {
         }
         let mine: Vec<&Campaign> = self.all.iter().filter(|c| self.picked(c)).collect();
         if mine.is_empty() {
-            return "Nothing is running for your games right now".into();
+            let why = if by_list { "is running for your games" } else { "is running for a game you have linked" };
+            return format!("Nothing {why} right now");
         }
         if let Some(first) = self.order(now).first() {
             return format!("Nobody is streaming {} with drops right now", first.game.name);
@@ -912,7 +964,7 @@ impl Miner {
             .collect();
         json!({
             "id": c.id, "name": c.name, "game": c.game.name, "game_id": c.game.id, "cover": c.game.cover,
-            "starts": c.starts_at, "ends": c.ends_at, "linked": c.linked, "link_url": c.link_url,
+            "starts": c.starts_at, "ends": c.ends_at, "linked": c.linked, "free": c.free(), "link_url": c.link_url,
             "aside": self.attempts.get(&c.id).map(|a| a.until).filter(|until| *until > now), "drops": drops,
         })
     }
@@ -974,6 +1026,9 @@ impl Miner {
             "campaigns": campaigns,
             "channels": channels,
             "games": self.store.settings.games,
+            "mode": self.store.settings.mode,
+            "held": self.held.iter().map(|h| json!({"name": h.name, "game": h.game, "until": h.until, "link_url": h.link_url})).collect::<Vec<_>>(),
+            "linked_at": self.linked_at,
             "activity": self.store.activity,
             "next": self.lists.due,
         })
@@ -1067,6 +1122,7 @@ mod tests {
             let (state, page) = watch::channel(String::new());
             let mut miner = Miner::new(http, &dir, state).unwrap();
             miner.store.settings.games = games.iter().map(|g| g.to_string()).collect();
+            miner.store.settings.mode = Mode::PriorityList;
             Test { world, miner, now: START, page, dir }
         }
 
@@ -1492,6 +1548,7 @@ mod tests {
     async fn one_broken_channel_list_does_not_block_the_other_games() {
         let mut world = two_games();
         world.directory_error = "rust";
+        world.unlisted = true;
         let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
         t.run(MINUTE).await;
         assert_eq!(t.watching(), "tarkov_one");
@@ -1611,6 +1668,138 @@ mod tests {
         assert!(t.state()["offer"].is_null() && t.state()["account"]["login"] == "someone");
         t.world(|w| w.token_bad = true);
         assert!(t.say(Command::Token { token: "old".into() }).await.unwrap_err().contains("expired"));
+    }
+
+    fn linked_and_not() -> World {
+        let mut w = World::new(START);
+        w.campaign("long", "Rust", 48, &[("l1", 60)]);
+        w.campaign("soon", "Tarkov", 10, &[("s1", 30)]);
+        w.campaign("tight", "Chess", 12, &[("c1", 600)]);
+        w.campaign("other", "Palia", 5, &[("p1", 30)]).linked = false;
+        for (login, game) in
+            [("rust_one", "Rust"), ("tarkov_one", "Tarkov"), ("chess_one", "Chess"), ("palia_one", "Palia")]
+        {
+            w.channel(login, game);
+        }
+        w
+    }
+
+    async fn in_mode(world: World, mode: Mode) -> Test {
+        let mut t = Test::new(world, &[]).await;
+        t.miner.store.settings.mode = mode;
+        t
+    }
+
+    #[tokio::test]
+    async fn without_any_choice_the_linked_campaign_that_ends_first_is_mined() {
+        let mut t = in_mode(linked_and_not(), Mode::default()).await;
+        t.run(5 * MINUTE).await;
+        let s = t.state();
+        assert_eq!((t.watching().as_str(), s["mode"].as_str().unwrap()), ("tarkov_one", "ending_soonest"));
+        assert_eq!(s["queue"], serde_json::json!(["tight", "long"]));
+        t.run(30 * MINUTE).await;
+        assert_eq!(t.watching(), "chess_one");
+        assert!(!t.world(|w| w.minutes.contains_key("p1")));
+    }
+
+    #[tokio::test]
+    async fn low_availability_takes_the_campaign_with_the_least_time_to_spare() {
+        let mut t = in_mode(linked_and_not(), Mode::LowAvailability).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("Watching")), ("chess_one", 1));
+    }
+
+    #[tokio::test]
+    async fn another_mode_counts_at_once() {
+        let mut t = in_mode(linked_and_not(), Mode::EndingSoonest).await;
+        t.run(MINUTE).await;
+        t.say(Command::Games { games: vec!["Rust".into()] }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.say(Command::Mode { mode: Mode::PriorityList }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.state()["queue"].as_array().unwrap().len()), ("rust_one", 0));
+        assert_eq!(Store::open(&t.dir).unwrap().settings.mode, Mode::PriorityList);
+        t.say(Command::Mine { campaign: "soon".into() }).await.unwrap();
+        t.say(Command::Mode { mode: Mode::LowAvailability }).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "chess_one");
+    }
+
+    #[tokio::test]
+    async fn a_game_linked_later_is_noticed() {
+        let mut t = in_mode(linked_and_not(), Mode::EndingSoonest).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+        t.world(|w| w.campaigns[3].linked = true);
+        t.say(Command::Refresh).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.watching(), "palia_one");
+    }
+
+    #[tokio::test]
+    async fn links_are_asked_for_twice_an_hour_only() {
+        let mut t = in_mode(linked_and_not(), Mode::EndingSoonest).await;
+        t.run(4 * HOUR).await;
+        let asked = t.world(|w| w.asked("Links"));
+        assert!((8..=10).contains(&asked), "{asked}");
+    }
+
+    #[tokio::test]
+    async fn only_badges_need_no_linked_game() {
+        let mut world = World::new(START);
+        world.campaign("badge", "Dungeons", 48, &[("b1", 15)]).linked = false;
+        world.campaigns[0].badges = true;
+        world.channel("dungeon", "Dungeons");
+        let mut t = in_mode(world, Mode::EndingSoonest).await;
+        t.run(20 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("b1")));
+        assert_eq!((t.noted("Claimed"), t.state()["held"].as_array().unwrap().len()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn nothing_linked_is_explained() {
+        let mut world = linked_and_not();
+        world.campaigns.iter_mut().for_each(|c| c.linked = false);
+        let mut t = in_mode(world, Mode::EndingSoonest).await;
+        t.run(MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.idle().contains("linked")), ("nobody", true));
+    }
+
+    #[tokio::test]
+    async fn trouble_with_the_links_heals_and_stops_nothing_else() {
+        let mut t = in_mode(linked_and_not(), Mode::EndingSoonest).await;
+        t.world(|w| w.links_status = 503);
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+        t.world(|w| w.links_status = 200);
+        t.run(2 * MINUTE).await;
+        assert_eq!(t.watching(), "tarkov_one");
+
+        let mut t = Test::new(two_games(), &["Tarkov"]).await;
+        t.world(|w| w.links_error = true);
+        t.run(20 * MINUTE).await;
+        assert_eq!((t.noted("Claimed"), t.world(|w| w.asked("Links"))), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_full_drop_of_a_game_that_is_not_linked_waits_for_the_link() {
+        let mut world = two_games();
+        world.campaigns[1].linked = false;
+        world.minutes.insert("t1".into(), 15);
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.miner.store.settings.claimed.insert("t1".into(), START + 48 * HOUR);
+        t.run(5 * MINUTE).await;
+        let held = t.state()["held"].clone();
+        assert_eq!((held[0]["name"].as_str(), held[0]["game"].as_str()), (Some("Drop t1"), Some("Tarkov")));
+        assert_eq!(held[0]["link_url"], "https://example.com/link");
+        assert_eq!(held[0]["until"], START + 72 * HOUR);
+        assert_eq!((t.noted("Claimed"), t.world(|w| w.asked("ClaimDropRewards"))), (0, 0));
+        assert!(Store::open(&t.dir).unwrap().settings.claimed.is_empty());
+        t.world(|w| w.campaigns[1].linked = true);
+        t.run(31 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("t1")));
+        assert_eq!(t.state()["held"].as_array().unwrap().len(), 0);
     }
 
     #[tokio::test]

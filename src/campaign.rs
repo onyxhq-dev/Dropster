@@ -306,15 +306,16 @@ pub fn parse_inventory(data: &Value) -> Result<Inventory> {
     })
 }
 
-pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory) -> Vec<Campaign> {
+pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<String, bool>) -> Vec<Campaign> {
     let mut uses: HashMap<String, u32> = HashMap::new();
     for reward in list.iter().flat_map(|c| &c.drops).flat_map(|d| &d.rewards) {
         *uses.entry(reward.id.clone()).or_default() += 1;
     }
     for campaign in &mut list {
+        campaign.linked = links.get(&campaign.id).copied();
         match inventory.campaigns.iter().find(|c| c.id == campaign.id) {
             Some(known) => {
-                campaign.linked = known.linked;
+                campaign.linked = known.linked.or(campaign.linked);
                 for drop in &mut campaign.drops {
                     if let Some(k) = known.drops.iter().find(|k| k.id == drop.id) {
                         (drop.minutes, drop.claimed, drop.claim_id) = (k.minutes, k.claimed, k.claim_id.clone());
@@ -358,7 +359,18 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory) -> Vec<Campaign> {
     list
 }
 
+impl TimedDrop {
+    pub fn free(&self) -> bool {
+        !self.rewards.is_empty() && self.rewards.iter().all(|r| r.badge)
+    }
+}
+
 impl Campaign {
+    pub fn free(&self) -> bool {
+        let mut timed = self.drops.iter().filter(|d| d.required > 0 && !d.needs_sub).peekable();
+        timed.peek().is_some() && timed.all(TimedDrop::free)
+    }
+
     pub fn need(&self, drop: &TimedDrop) -> u32 {
         self.chain(drop, self.drops.len())
     }
@@ -372,25 +384,33 @@ impl Campaign {
         self.drops.iter().filter(|d| self.earnable(d, now)).min_by_key(|d| self.need(d))
     }
 
+    pub fn spare(&self, now: i64) -> i64 {
+        let open = self.drops.iter().filter(|d| self.earnable(d, now));
+        open.map(|d| (d.ends_at - now) / i64::from(self.need(d).max(1))).min().unwrap_or(i64::MAX)
+    }
+
     fn earnable(&self, drop: &TimedDrop, now: i64) -> bool {
-        let only_badges = !drop.rewards.is_empty() && drop.rewards.iter().all(|r| r.badge);
         !drop.claimed
             && drop.minutes < drop.required
             && !drop.needs_sub
             && drop.starts_at <= now
             && now + i64::from(self.need(drop)) * 60 <= drop.ends_at
-            && (self.linked != Some(false) || only_badges)
+            && (self.linked != Some(false) || drop.free())
     }
 }
 
 const CLAIM_TIME: i64 = 24 * 60 * 60;
 
+#[derive(Debug, Clone)]
 pub struct Claim {
     pub claim_id: String,
     pub drop_id: String,
     pub name: String,
     pub game: String,
     pub ends_at: i64,
+    pub until: i64,
+    pub held: bool,
+    pub link_url: Option<String>,
 }
 
 pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
@@ -404,6 +424,9 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
                 name: d.name.clone(),
                 game: c.game.name.clone(),
                 ends_at: c.ends_at,
+                until: c.ends_at + CLAIM_TIME,
+                held: c.linked == Some(false) && !d.free(),
+                link_url: c.link_url.clone(),
             })
         })
         .collect()
@@ -434,7 +457,7 @@ pub(crate) mod tests {
         parse_inventory(&serde_json::from_slice(INVENTORY).unwrap()).unwrap()
     }
     fn all() -> Vec<Campaign> {
-        merge(parse_list(LIST).unwrap(), &inventory())
+        merge(parse_list(LIST).unwrap(), &inventory(), &HashMap::new())
     }
 
     #[test]
@@ -468,6 +491,43 @@ pub(crate) mod tests {
     fn link_state_carries_over_to_the_same_game() {
         assert_eq!(named(&all(), "MCS Madden Bowl Tiebreaks").linked, Some(false));
         assert_eq!(named(&all(), "Holidays in Atreia").linked, None);
+    }
+    #[test]
+    fn what_channels_say_about_links_fills_the_gaps() {
+        let list = parse_list(LIST).unwrap();
+        let id = |name| named(&list, name).id.clone();
+        let links = HashMap::from([(id("Holidays in Atreia"), true), (id("DbD: Terrifier"), false)]);
+        let before = named(&all(), "DbD: Terrifier").linked;
+        let a = merge(list.clone(), &inventory(), &links);
+        assert_eq!(named(&a, "Holidays in Atreia").linked, Some(true));
+        assert_eq!((before, named(&a, "DbD: Terrifier").linked), (Some(true), Some(true)));
+    }
+    #[test]
+    fn rewards_of_a_game_that_is_not_linked_wait_unless_they_are_badges() {
+        let mut i = inventory();
+        let full = i.campaigns.iter().position(|c| c.name == "DbD: Terrifier").unwrap();
+        i.campaigns[full].linked = Some(false);
+        i.campaigns[full].drops[0].claimed = false;
+        i.campaigns[full].drops[0].claim_id = Some("second".into());
+        let held = |i: &Inventory| claimable(i, *NOW).iter().find(|c| c.claim_id == "second").unwrap().held;
+        assert!(held(&i));
+        i.campaigns[full].drops[0].rewards.iter_mut().for_each(|r| r.badge = true);
+        assert!(!held(&i));
+        i.campaigns[full].drops[0].rewards.iter_mut().for_each(|r| r.badge = false);
+        i.campaigns[full].linked = Some(true);
+        assert!(!held(&i));
+    }
+    #[test]
+    fn spare_time_is_counted_per_minute_to_watch() {
+        let mut c = named(&parse_list(LIST).unwrap(), "DbD: Terrifier").clone();
+        c.drops.truncate(1);
+        c.drops[0].ends_at = *NOW + 3 * 3600;
+        c.drops[0].required = 60;
+        assert_eq!(c.spare(*NOW), 180);
+        c.drops[0].minutes = 30;
+        assert_eq!(c.spare(*NOW), 360);
+        c.drops[0].claimed = true;
+        assert_eq!(c.spare(*NOW), i64::MAX);
     }
     #[test]
     fn knows_what_can_be_earned() {

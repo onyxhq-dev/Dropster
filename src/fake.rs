@@ -27,6 +27,7 @@ pub struct Campaign {
     pub game: String,
     pub ends: i64,
     pub linked: bool,
+    pub badges: bool,
     pub allowed: Vec<String>,
     pub drops: Vec<(String, u32)>,
 }
@@ -47,6 +48,9 @@ pub struct World {
     pub inventory_status: u16,
     pub refuses_claims: bool,
     pub claim_error: bool,
+    pub links_status: u16,
+    pub links_error: bool,
+    pub unlisted: bool,
     pub directory_error: &'static str,
     pub empty_list: bool,
     pub delay: u64,
@@ -63,7 +67,7 @@ pub type Shared = Arc<Mutex<World>>;
 
 impl World {
     pub fn new(now: i64) -> World {
-        World { now, counts: true, list_status: 200, inventory_status: 200, ..World::default() }
+        World { now, counts: true, list_status: 200, inventory_status: 200, links_status: 200, ..World::default() }
     }
 
     pub fn channel(&mut self, login: &str, game: &str) -> &mut Live {
@@ -85,6 +89,7 @@ impl World {
             game: game.into(),
             ends: self.now + hours * 3600,
             linked: true,
+            badges: false,
             allowed: Vec::new(),
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
@@ -138,7 +143,7 @@ impl World {
                 let mut drop = json!({
                     "id": id, "name": format!("Drop {id}"), "startAt": time(self.now - 86400 * 3), "endAt": time(c.ends),
                     "requiredMinutesWatched": required, "requiredSubs": 0, "preconditionDrops": null,
-                    "benefitEdges": [{"benefit": {"id": format!("reward-{id}"), "name": "x", "distributionType": "DIRECT_ENTITLEMENT",
+                    "benefitEdges": [{"benefit": {"id": format!("reward-{id}"), "name": "x", "distributionType": if c.badges { "BADGE" } else { "DIRECT_ENTITLEMENT" },
                         "imageAssetURL": "https://static-cdn.jtvnw.net/x.png"}}],
                 });
                 if mine {
@@ -155,7 +160,10 @@ impl World {
             "allow": {"isEnabled": !c.allowed.is_empty(), "channels": c.allowed.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
             "timeBasedDrops": drops,
             "liveChannels": (0..self.stale).map(|n| json!({"id": n.to_string(), "login": format!("stale{n}"), "viewers": 5000,
-                "gameId": format!("id-{}", c.game), "dropsEnabled": true})).collect::<Vec<_>>(),
+                "gameId": format!("id-{}", c.game), "dropsEnabled": true}))
+                .chain(self.channels.iter().filter(|l| !self.unlisted && l.on && l.game == c.game).map(|l| json!({"id": format!("ch-{}", l.login),
+                    "login": l.login, "viewers": 1, "gameId": format!("id-{}", c.game), "dropsEnabled": true})))
+                .collect::<Vec<_>>(),
         });
         if mine {
             campaign["self"] = json!({"isAccountConnected": c.linked});
@@ -187,8 +195,11 @@ impl World {
             }
             "DropsPage_ClaimDropRewards" => {
                 let id = text(&v["input"]["dropInstanceID"]).replace("claim-", "");
+                let of = self.campaigns.iter().find(|c| c.drops.iter().any(|(d, _)| *d == id)).unwrap();
                 if self.refuses_claims {
                     json!({"claimDropRewards": {"status": "ACCOUNT_NOT_CONNECTED"}})
+                } else if !of.linked && !of.badges {
+                    json!({"claimDropRewards": {"status": "ELIGIBLE_FOR_ALL", "isUserAccountConnected": false}})
                 } else {
                     self.claimed.insert(id);
                     json!({"claimDropRewards": {"status": "ELIGIBLE_FOR_ALL"}})
@@ -206,6 +217,18 @@ impl World {
                 let live = self.channels.iter().find(|c| c.on && c.login == text(&v["channel"]));
                 json!({"user": {"id": live.map(|c| format!("ch-{}", c.login)), "stream": live.map(|_| json!({"id": "1"})),
                     "broadcastSettings": {"game": live.map(|c| json!({"id": format!("id-{}", c.game)}))}}})
+            }
+            "Links" if self.links_status != 200 => return Err(self.links_status),
+            "Links" => {
+                let offers = |login: &Value| {
+                    let live = self.channels.iter().find(|c| c.on && *login == c.login.as_str())?;
+                    let here = self.campaigns.iter().filter(|c| c.game == live.game);
+                    Some(
+                        here.map(|c| json!({"id": c.id, "self": {"isAccountConnected": c.linked}})).collect::<Vec<_>>(),
+                    )
+                };
+                let users = v["logins"].as_array().unwrap().iter();
+                json!({"users": users.map(|l| json!({"channel": {"viewerDropCampaigns": offers(l)}})).collect::<Vec<_>>()})
             }
             "PlaybackAccessToken" => {
                 json!({"streamPlaybackAccessToken": {"signature": "SIGNATURE", "value": "PLAYBACK"}})
@@ -256,6 +279,9 @@ impl World {
                     return (401, String::new());
                 }
                 let directory = name == "DirectoryPage_Game" && operation["variables"]["slug"] == self.directory_error;
+                if name == "Links" && self.links_error {
+                    return ok(json!({"errors": [{"message": "not allowed"}]}));
+                }
                 if directory || (name == "DropsPage_ClaimDropRewards" && self.claim_error) {
                     return ok(json!({"errors": [{"message": "PersistedQueryNotFound"}]}));
                 }

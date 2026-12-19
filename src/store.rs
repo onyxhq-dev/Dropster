@@ -13,9 +13,19 @@ const ACTIVITY: &str = "activity.json";
 const EVENTS: usize = 200;
 const REPEAT: i64 = 60 * 60;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    LowAvailability,
+    #[default]
+    EndingSoonest,
+    PriorityList,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub mode: Mode,
     pub games: Vec<String>,
     pub paused: bool,
     pub claimed: BTreeMap<String, i64>,
@@ -92,12 +102,15 @@ mod tests {
         let dir = temp_dir();
         let mut store = Store::open(&dir).unwrap();
         store.settings.games = vec!["Rust".into(), "Pokémon".into()];
+        assert_eq!(store.settings.mode, Mode::EndingSoonest);
+        store.settings.mode = Mode::PriorityList;
         store.settings.paused = true;
         store.settings.claimed.insert("drop".into(), 5);
         store.save().unwrap();
         store.note(7, Kind::Claimed, "Got it");
         let store = Store::open(&dir).unwrap();
         assert_eq!(store.settings.games, ["Rust", "Pokémon"]);
+        assert_eq!(store.settings.mode, Mode::PriorityList);
         assert!(store.settings.paused && store.settings.claimed["drop"] == 5);
         assert_eq!((store.activity[0].at, store.activity[0].text.as_str()), (7, "Got it"));
     }

@@ -3,12 +3,19 @@
 const $ = id => document.getElementById(id);
 const COLORS = ['#ff5c57', '#ff9440', '#ffc83d', '#8fe36b', '#3ddc97', '#40c8ff', '#7aa2ff', '#b78cff', '#ff6fb5'];
 const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
+const MODES = [
+  ['low_availability', 'Low availability first', 'Every game you have linked. The campaign with the least time to spare for its drops goes first.'],
+  ['ending_soonest', 'Ending soonest', 'Every game you have linked. The campaign that ends first goes first.'],
+  ['priority_list', 'Priority list only', 'Only the games you pick, in your order.'],
+];
+const FILTERS = [['linked', 'Linked'], ['not', 'Not linked'], ['all', 'All']];
 
 let S = null;
 let build = null;
 let skew = 0;
 let lostAt = null;
 let allChannels = false;
+let filter = 'linked';
 let found = {};
 
 const now = () => lostAt ?? Date.now() / 1000 + skew;
@@ -84,10 +91,13 @@ function timedText(kind, value) {
   if (kind === 'need') return dropTime(value);
   if (kind === 'clock') return clock(left);
   if (kind === 'in') return left > 45 ? `in ${long(left)}` : 'in a moment';
+  if (kind === 'within') return `within ${long(left)}`;
   if (kind === 'ends') return left > 0 ? `Ends in ${long(left)}` : 'Ended';
   return watching();
 }
 
+const byList = () => S.mode === 'priority_list';
+const canMine = () => !byList() || S.games.length > 0;
 const campaign = id => S.campaigns.find(c => c.id === id);
 const currentCampaign = () => S.current && campaign(S.current.campaign);
 const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);
@@ -156,11 +166,10 @@ const link = (text, address, className = 'act') =>
   /^https:\/\//.test(address ?? '') && h('a', { class: className, href: address, target: '_blank', rel: 'noreferrer' }, text);
 const saveGames = games => tell({ do: 'games', games });
 
-const artwork = () => (S.account && !S.paused && S.games.length && (currentCampaign() ?? campaign(S.queue[0]))?.cover) || '';
+const artwork = () => (S.account && !S.paused && canMine() && (currentCampaign() ?? campaign(S.queue[0]))?.cover) || '';
 
 function hero() {
   const drop = currentDrop();
-  const picked = S.games.length > 0;
   const art = artwork() && picture(cover(artwork(), 1200), 'art');
   const problem = S.problem && h('p', { class: 'note' }, S.problem);
   $('hero').classList.toggle('with-art', Boolean(art));
@@ -195,10 +204,10 @@ function hero() {
     return [
       art,
       h('h1', {}, S.idle?.text ?? 'Getting ready'),
-      picked && S.idle && h('p', { class: 'lead' }, 'Looking again ', timed('in', S.idle.next), '.'),
+      canMine() && S.idle && h('p', { class: 'lead' }, 'Looking again ', timed('in', S.idle.next), '.'),
       problem,
-      h('div', { class: 'acts' }, h('a', { class: 'act', href: '#campaigns' }, picked ? 'Change your games' : 'Choose games'),
-        picked && button('Look now', () => tell({ do: 'refresh' }), 'act low')),
+      h('div', { class: 'acts' }, h('a', { class: 'act', href: '#settings' }, !byList() ? 'Change the mode' : S.games.length ? 'Change your games' : 'Choose games'),
+        canMine() && button('Look now', () => tell({ do: 'refresh' }), 'act low')),
     ];
   }
   return [
@@ -255,13 +264,22 @@ function track(c) {
   return h('ol', { class: 'track', css: { 'grid-template-columns': columns.join(' ') } }, stops);
 }
 
+function held() {
+  return [...new Set(S.held.map(d => d.game))].map(game => {
+    const drops = S.held.filter(d => d.game === game);
+    return h('p', { class: 'strip' },
+      h('span', {}, `Ready to claim: ${drops.map(d => d.name).join(', ')}. Link your ${game} account `, timed('within', drops[0].until), ` to get ${drops.length > 1 ? 'them' : 'it'}.`),
+      link('Link account', drops[0].link_url, 'small'));
+  });
+}
+
 function tracks() {
   return S.mining.map(campaign).filter(Boolean).map((c, i) => h('div', {},
     i > 0 && h('h3', {}, `Twitch also counts ${c.game}: ${c.name}`), track(c)));
 }
 
 function shelf() {
-  if (!S.account || !S.games.length) return [];
+  if (!S.account || !canMine()) return [];
   const cards = S.queue.map(campaign).filter(Boolean).map(c => {
     const drops = timedDrops(c);
     const part = drops.length ? (Math.max(...drops.map(d => (d.claimed ? d.required : d.minutes))) / drops.at(-1).required) * 100 : 0;
@@ -272,7 +290,7 @@ function shelf() {
       h('div', { class: 'fill' }, h('i', { css: { '--p': Math.min(100, part).toFixed(1) + '%' } })));
   });
   return [h('h2', {}, 'Up next'), cards.length ? h('div', { class: 'shelf' }, cards)
-    : h('p', { class: 'empty' }, 'Nothing else to earn for your games right now. ', h('a', { class: 'small', href: '#campaigns' }, 'Add games'))];
+    : h('p', { class: 'empty' }, 'Nothing else to earn for your games right now. ', h('a', { class: 'small', href: '#settings' }, byList() ? 'Add games' : 'Change the mode'))];
 }
 
 let catalog = null;
@@ -280,8 +298,9 @@ let catalogAt = 0;
 let catalogFor;
 
 async function loadCatalog() {
-  if (catalogFor === S.next) return;
-  catalogFor = S.next;
+  const version = `${S.next} ${S.linked_at} ${S.account?.login}`;
+  if (catalogFor === version) return;
+  catalogFor = version;
   try {
     catalog = JSON.parse(await ask('/api/command', '{"do":"catalog"}'));
     catalogAt++;
@@ -294,12 +313,13 @@ async function loadCatalog() {
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const isPicked = game => S.games.some(g => same(g, game));
+const linkOf = c => (c.free || c.linked ? 'linked' : c.linked === false ? 'not' : 'unknown');
 const running = game => (catalog ?? S.campaigns).filter(c => same(c.game, game));
 
 function gameState(game) {
   const list = running(game);
   if (!list.length) return 'No campaign right now';
-  if (list.some(c => c.linked === false)) return 'Game account not linked';
+  if (list.every(c => linkOf(c) === 'not')) return 'Game account not linked';
   const all = list.flatMap(timedDrops);
   const left = all.filter(d => !d.claimed).length;
   return left ? `${all.length - left} of ${all.length} drops earned` : 'Everything earned';
@@ -341,22 +361,68 @@ function picked() {
       tool('up', game, 'Move up', () => move(i, i - 1), i === 0),
       tool('down', game, 'Move down', () => move(i, i + 1), i === S.games.length - 1),
       tool('remove', game, 'Remove', () => saveGames(S.games.filter(g => g !== game))))));
-  return [h('h2', {}, 'Your games'), rows.length
+  return [h('h3', {}, 'Your games'), rows.length
     ? [h('p', { class: 'dim' }, 'The first one that can be earned is mined. Drag to change the order.'), h('ul', { class: 'games' }, rows)]
-    : h('p', { class: 'empty' }, 'None yet. Add the games you want drops for from the list below.')];
+    : h('p', { class: 'empty' }, 'None yet. Add the games you want drops for below.')];
+}
+
+function addable() {
+  if (!catalog) return h('li', { class: 'empty' }, 'Reading the list.');
+  const words = $('wanted').value.trim().toLowerCase();
+  const games = [...new Set(catalog.filter(c => timedDrops(c).length).map(c => c.game))]
+    .filter(game => !isPicked(game) && game.toLowerCase().includes(words))
+    .map(game => [running(game).some(c => linkOf(c) === 'linked') ? 0 : 1, game])
+    .sort(([a, x], [b, y]) => a - b || x.localeCompare(y, 'en'));
+  if (!games.length) return h('li', { class: 'empty' }, 'No running campaign for this search.');
+  return games.slice(0, 8).map(([, game]) => h('li', {}, picture(cover(running(game)[0].cover, 150), 'cover', true),
+    h('div', {}, h('b', {}, game), h('small', {}, gameState(game))),
+    h('button', {
+      type: 'button', class: 'small', 'aria-label': `Add ${game}`, data: { key: 'add' + game },
+      onclick: () => {
+        $('wanted').value = '';
+        saveGames([...S.games, game]);
+      },
+    }, 'Add')));
+}
+
+function modes() {
+  return MODES.map(([id, name, text]) => h('label', { class: 'mode' },
+    h('input', {
+      type: 'radio', name: 'mode', value: id, checked: S.mode === id, data: { key: id },
+      onchange: async () => {
+        if (await tell({ do: 'mode', mode: id })) return;
+        drawn.delete('modes');
+        render();
+      },
+    }), h('b', {}, name), h('small', {}, text)));
+}
+
+function filters() {
+  const count = id => (catalog ?? []).filter(c => id === 'all' || linkOf(c) === id).length;
+  return FILTERS.map(([id, name]) => h('button', {
+    type: 'button', 'aria-pressed': String(filter === id), data: { key: id },
+    onclick: () => {
+      filter = id;
+      render();
+    },
+  }, catalog ? `${name} ${count(id)}` : name));
+}
+
+function noCampaign() {
+  if (!catalog.length) return 'The list has not been read yet.';
+  if ($('search').value.trim()) return 'No running campaign for this search.';
+  if (!S.account) return 'Sign in to Twitch to see which games you have linked.';
+  return filter === 'linked' ? 'No running campaign for a game you have linked.' : 'Every running campaign is for a game you have linked.';
 }
 
 function catalogRows() {
   if (!catalog) return h('li', { class: 'empty' }, 'Reading the list.');
   const words = $('search').value.trim().toLowerCase();
   const games = new Map();
-  for (const c of catalog) games.set(c.game, [...(games.get(c.game) ?? []), c]);
+  for (const c of catalog.filter(c => filter === 'all' || linkOf(c) === filter)) games.set(c.game, [...(games.get(c.game) ?? []), c]);
   const rows = [...games].filter(([game]) => game.toLowerCase().includes(words)).sort(([a], [b]) => a.localeCompare(b, 'en'));
-  if (!rows.length) return h('li', { class: 'empty' }, catalog.length ? 'No running campaign for this search.' : 'The list has not been read yet.');
+  if (!rows.length) return h('li', { class: 'empty' }, noCampaign());
   return rows.map(([game, list]) => h('li', {}, picture(cover(list[0].cover, 150), 'cover', true), h('h3', {}, game),
-    isPicked(game)
-      ? button('Remove', () => saveGames(S.games.filter(g => !same(g, game))), 'small', 'toggle' + game)
-      : button('Add', () => saveGames([...S.games, game]), 'small', 'toggle' + game),
     h('div', { class: 'camp' }, list.map(c => {
       const drops = timedDrops(c);
       return h('div', {},
@@ -366,7 +432,9 @@ function catalogRows() {
           pic.title = `${d.name}, ${d.claimed ? 'claimed' : d.required + ' min'}`;
           return pic;
         }), drops.length > 8 && h('small', {}, `and ${drops.length - 8} more`)),
-        c.linked === false && link('Link account', c.link_url, 'small'));
+        linkOf(c) === 'not' && link('Link account', c.link_url, 'small'),
+        S.account && linkOf(c) === 'unknown' && h('small', {}, 'Twitch does not say yet whether you have linked it.'),
+        c.free && !c.linked && h('small', {}, 'Needs no linked account.'));
     }))));
 }
 
@@ -393,7 +461,7 @@ async function readFiles(files) {
     try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
     if (Array.isArray(json?.priority)) {
       found.games = json.priority.filter(g => typeof g === 'string');
-      found.others = (json.priority_mode?.data ?? json.priority_mode ?? 0) !== 0;
+      found.mode = ['priority_list', 'ending_soonest', 'low_availability'][json.priority_mode?.data ?? json.priority_mode ?? 0];
     } else {
       try { await ask('/api/login-file', bytes, 'application/octet-stream'); } catch (e) { found.error = `${file.name}: ${e.message}`; }
     }
@@ -404,7 +472,7 @@ async function readFiles(files) {
 function options() {
   const games = found.games;
   const take = list => async () => {
-    if (await saveGames(list)) delete found.games;
+    if ((await saveGames(list)) && (!found.mode || (await tell({ do: 'mode', mode: found.mode })))) delete found.games;
     render();
   };
   return [
@@ -425,7 +493,7 @@ function options() {
         h('div', { class: 'acts' }, button('Use this login', () => tell({ do: 'take_over' })))),
       games && h('div', { class: 'found' }, games.length
         ? [h('p', {}, `${games.length} ${games.length === 1 ? 'game' : 'games'}: ${games.join(', ')}`),
-          found.others && h('p', { class: 'dim' }, 'The original was also mining games that are not in this list. Drop Miner only mines the games in your list.'),
+          found.mode && h('p', { class: 'dim' }, `The mode is taken over too: ${MODES.find(([id]) => id === found.mode)[1]}.`, found.mode !== 'priority_list' && ' The list is kept for Priority list only.'),
           h('div', { class: 'acts' }, button(S.games.length ? 'Replace my games' : 'Use these games', take(games)),
             S.games.length > 0 && button('Add to my games', take([...S.games, ...games.filter(g => !isPicked(g))]), 'act low'))]
         : h('p', {}, 'The list of games in this settings.json is empty.'))),
@@ -459,6 +527,7 @@ function render() {
   if (!S) return;
   const at = page();
   for (const name of PAGES) $('page-' + name).hidden = name !== at;
+  $('held').hidden = at !== 'mining';
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -469,19 +538,27 @@ function render() {
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
     const { campaign: id, drop, channel } = S.current ?? {};
-    draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0], hero);
+    draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
+    draw('held', S.held, held);
     draw('channels', [S.channels, channel, allChannels], channels);
     draw('log', S.activity.slice(0, 3), () => S.activity.slice(0, 3).map(logLine));
     draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
-    draw('shelf', [S.queue.map(campaign), S.games.length > 0, Boolean(S.account)], shelf);
-    $('side').hidden = !S.account || !S.games.length;
+    draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
+    $('side').hidden = !S.account || !canMine();
   } else if (at === 'campaigns') {
     loadCatalog();
-    if (!dragged) draw('picked', [S.games, catalogAt], picked);
-    draw('catalog', [S.games, catalogAt, $('search').value], catalogRows);
+    draw('filter', [filter, catalogAt], filters);
+    draw('catalog', [filter, catalogAt, $('search').value, Boolean(S.account)], catalogRows);
   } else if (at === 'activity') {
     draw('events', [S.activity, new Date().toDateString()], events);
   } else {
+    draw('modes', S.mode, modes);
+    $('list').hidden = !byList();
+    if (byList()) {
+      loadCatalog();
+      if (!dragged) draw('picked', [S.games, catalogAt], picked);
+      draw('add', [S.games, catalogAt, $('wanted').value], addable);
+    }
     draw('options', [S.account, S.offer, S.paused, S.games, found], options);
   }
   tick();
@@ -570,5 +647,6 @@ addEventListener('hashchange', () => {
   render();
 });
 $('search').addEventListener('input', render);
+$('wanted').addEventListener('input', render);
 setInterval(tick, 1000);
 start();

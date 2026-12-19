@@ -1,6 +1,6 @@
 # Drop Miner
 
-Earns Twitch drops for the games you pick and claims them. One small Rust program with its own web page, made for a home server. It never downloads video.
+Earns Twitch drops for the games you have linked and claims them. The campaign that ends first goes first, or you pick the games yourself. One small Rust program with its own web page, made for a home server. It never downloads video.
 
 Not affiliated with Twitch. Use it at your own risk.
 
@@ -32,7 +32,17 @@ Replace the folder with the new version and run `docker build -t drop-miner .` a
 
 ## Move from TwitchDropsMiner
 
-Close the original. On the page under Settings, choose its `cookies.jar` for the login and its `settings.json` for the games.
+Close the original. On the page under Settings, choose its `cookies.jar` for the login and its `settings.json` for the games and the mode.
+
+## Modes
+
+Under Settings you choose what is mined:
+
+- Low availability first: every linked game, the campaign with the least time to spare for its drops goes first.
+- Ending soonest: every linked game, the campaign that ends first goes first. This is the mode after the install.
+- Priority list only: only the games you pick, in your order.
+
+Linked means the game account is connected to Twitch. Badges and emotes need no linked account and are mined too. A finished drop of a game that is not linked cannot be claimed, the page shows it with a link until it runs out.
 
 ## Good to know
 

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,6 +20,9 @@ const DIRECTORY: Op = Op("DirectoryPage_Game", "cb5dc816e139dcb8a118f14b4b677d59
 const STREAM: Op =
     Op("VideoPlayerStreamInfoOverlayChannel", "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d");
 const PLAYBACK: Op = Op("PlaybackAccessToken", "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9");
+
+const LINKS: &str = "query Links($logins: [String!]) { users(logins: $logins) { channel { viewerDropCampaigns { id self { isAccountConnected } } } } }";
+const MOST_LOGINS: usize = 100;
 
 const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
@@ -72,6 +76,15 @@ impl Twitch {
         Ok(read_channels(&self.gql(&DIRECTORY, variables).await?))
     }
 
+    pub async fn links(&self, logins: &[String]) -> Result<HashMap<String, bool>> {
+        let mut links = HashMap::new();
+        for part in logins.chunks(MOST_LOGINS) {
+            let body = json!({"operationName": "Links", "query": LINKS, "variables": {"logins": part}});
+            links.extend(read_links(&self.ask("Links", body).await?));
+        }
+        Ok(links)
+    }
+
     pub async fn live_game(&self, login: &str) -> Result<Option<(String, String)>> {
         let answer = self.gql(&STREAM, json!({"channel": login})).await?;
         let user = &answer["data"]["user"];
@@ -99,8 +112,12 @@ impl Twitch {
             "operationName": op.0,
             "variables": variables,
             "extensions": {"persistedQuery": {"version": 1, "sha256Hash": op.1}},
-        })
-        .to_string();
+        });
+        self.ask(op.0, body).await
+    }
+
+    async fn ask(&self, name: &'static str, body: Value) -> Result<Value> {
+        let body = body.to_string();
         let mut headers = identity(&self.account.client_id, &self.account.device_id);
         let token = format!("OAuth {}", self.account.access_token);
         headers.insert("authorization", token.parse().map_err(|_| Error::Login)?);
@@ -112,7 +129,7 @@ impl Twitch {
             }
             self.next.set(Some(Instant::now() + PACE));
             let (status, answer) = self.http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await?;
-            match check_answer(op.0, status, &answer) {
+            match check_answer(name, status, &answer) {
                 Err(Error::Outdated(_)) if again => {
                     again = false;
                     sleep(PACE * 25).await;
@@ -163,6 +180,12 @@ fn read_session(answer: &Value) -> Result<Option<Session>> {
 fn read_claim(answer: &Value) -> bool {
     let status = answer["data"]["claimDropRewards"]["status"].as_str();
     matches!(status, Some("ELIGIBLE_FOR_ALL" | "DROP_INSTANCE_ALREADY_CLAIMED"))
+}
+
+fn read_links(answer: &Value) -> HashMap<String, bool> {
+    let users = answer["data"]["users"].as_array().into_iter().flatten();
+    let campaigns = users.filter_map(|u| u["channel"]["viewerDropCampaigns"].as_array()).flatten();
+    campaigns.filter_map(|c| Some((c["id"].as_str()?.to_owned(), c["self"]["isAccountConnected"].as_bool()?))).collect()
 }
 
 fn read_channels(answer: &Value) -> Vec<Channel> {
@@ -264,6 +287,15 @@ mod tests {
         {"node":{"viewersCount":5,"broadcaster":null}}]}}}});
         assert_eq!(read_channels(&v).iter().map(|c| (c.login.as_str(), c.viewers)).collect::<Vec<_>>(), [("one", 678)]);
         assert!(read_channels(&json!({"data":{"game":null}})).is_empty());
+    }
+
+    #[test]
+    fn reads_links() {
+        let v = json!({"data":{"users":[
+            {"channel":{"viewerDropCampaigns":[{"id":"a","self":{"isAccountConnected":true}},{"id":"b","self":{"isAccountConnected":false}},{"id":"c","self":null}]}},
+            {"channel":{"viewerDropCampaigns":null}}, null]}});
+        assert_eq!(read_links(&v), HashMap::from([("a".to_owned(), true), ("b".to_owned(), false)]));
+        assert!(read_links(&json!({"data":{"users":null}})).is_empty());
     }
 
     #[tokio::test]

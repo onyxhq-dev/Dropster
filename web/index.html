@@ -36,6 +36,7 @@
   </aside>
   <main>
     <p id="offline" class="strip" role="alert" hidden>No connection to Drop Miner. Trying again.</p>
+    <div id="held"></div>
     <section id="page-mining" class="mining">
       <div id="hero" class="hero"></div>
       <div id="side" class="side">
@@ -47,8 +48,7 @@
     </section>
     <section id="page-campaigns" hidden>
       <h1>Campaigns</h1>
-      <div id="picked"></div>
-      <div class="head"><h2>Running now</h2><input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"></div>
+      <div class="head"><div id="filter" class="filter" role="group" aria-label="Linked games"></div><input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"></div>
       <ul id="catalog" class="catalog"></ul>
     </section>
     <section id="page-activity" hidden>
@@ -57,6 +57,16 @@
     </section>
     <section id="page-settings" class="settings" hidden>
       <h1>Settings</h1>
+      <div class="block">
+        <h2 id="modes-title">Modes</h2>
+        <div id="modes" class="modes" role="radiogroup" aria-labelledby="modes-title"></div>
+        <div id="list" class="list" hidden>
+          <div id="picked"></div>
+          <h3>Add games</h3>
+          <input id="wanted" type="search" placeholder="Search games" aria-label="Search games to add" autocomplete="off">
+          <ul id="add" class="games"></ul>
+        </div>
+      </div>
       <div id="options"></div>
     </section>
   </main>
