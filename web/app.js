@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const PLAIN = '#fff';
+const PLAIN = 'var(--ink)';
 const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
 const MODES = [
   ['low_availability', 'Low availability first', 'Every game you have linked. The campaign with the least time to spare for its drops goes first.'],
@@ -129,20 +129,23 @@ function strongest(img) {
   }
   const around = hues.map((_, n) => [23, 0, 1].map(d => hues[(n + d) % 24]).reduce((a, b) => a.map((v, k) => v + b[k])));
   const best = around.reduce((a, b) => (b[3] > a[3] ? b : a));
-  if (best[3] < 100000) return PLAIN;
+  if (best[3] < 100000) return {};
   const [r, g, b] = best.map(v => v / best[3]);
   const [high, low] = [Math.max(r, g, b), Math.min(r, g, b)];
   const hue = high === r ? (g - b) / (high - low) + 6 : high === g ? (b - r) / (high - low) + 2 : (r - g) / (high - low) + 4;
   const light = (high + low) / 510;
   const strength = (high - low) / 255 / (1 - Math.abs(2 * light - 1));
-  return `hsl(${Math.round(hue * 60) % 360} ${Math.round(Math.max(strength, 0.75) * 100)}% ${Math.round(Math.min(Math.max(light, 0.6), 0.72) * 100)}%)`;
+  const dark = `hsl(${Math.round(hue * 60) % 360} ${Math.round(Math.max(strength, 0.75) * 100)}% ${Math.round(Math.min(Math.max(light, 0.6), 0.72) * 100)}%)`;
+  const pure = best.slice(0, 3).map(v => v / best[3] - low * 0.6);
+  const bright = [0.2126, 0.7152, 0.0722].reduce((sum, part, n) => sum + part * (pure[n] / 255) ** 2.2, 0);
+  return { dark, light: `rgb(${pure.map(v => Math.round(Math.min(255, v * (0.2 / bright) ** (1 / 2.2)))).join(' ')})` };
 }
 
 const tones = new Map();
 function tone(c) {
   const address = cover(c?.cover, 60);
   if (address && !tones.has(address)) {
-    tones.set(address, PLAIN);
+    tones.set(address, {});
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -152,11 +155,11 @@ function tone(c) {
     img.onerror = () => setTimeout(() => tones.delete(address), 60000);
     img.src = address;
   }
-  return tones.get(address) ?? PLAIN;
+  return tones.get(address)?.[document.documentElement.dataset.look] ?? PLAIN;
 }
 
 const spot = on => on && { on, key: on.dataset.key ?? on.pathname, left: on.offsetLeft, width: on.offsetWidth };
-const pressed = box => spot(box.querySelector('.filter>[aria-pressed=true]'));
+const pressed = box => [...box.querySelectorAll('.filter>[aria-pressed=true]')].map(spot);
 function slide(from, to) {
   if (!from || !to || from.key === to.key || from.left === to.left || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const move = { duration: 280, easing: 'cubic-bezier(.3,.7,.2,1)' };
@@ -178,7 +181,7 @@ function draw(id, data, make) {
   const { scrollLeft: left, scrollTop: top } = box.querySelector('.scroll') ?? {};
   const before = pressed(box);
   box.replaceChildren(...[make()].flat(9).filter(Boolean));
-  slide(before, pressed(box));
+  pressed(box).forEach((to, n) => slide(before[n], to));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: id !== 'picked' });
   if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
@@ -778,6 +781,14 @@ function generalPart() {
       h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Language') }, Object.entries(LANGS).map(([id, [name]]) => h('button', {
         type: 'button', lang: id, 'aria-pressed': String(id === lang), data: { key: 'lang' + id }, onclick: () => change(id),
       }, name)))),
+    h('div', { class: 'block' }, h('h2', {}, t('Appearance')),
+      h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Appearance') }, [['dark', t('Dark')], ['light', t('Light')]].map(([id, name]) => h('button', {
+        type: 'button', 'aria-pressed': String(id === document.documentElement.dataset.look), data: { key: 'look' + id }, onclick: () => {
+          localStorage.setItem('look', id);
+          wear(id);
+          render();
+        },
+      }, name)))),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
       h('p', { class: 'dim' }, t('Drop Miner {}. This browser stays signed in for 30 days.', S.version)),
       h('div', { class: 'acts' }, button(t('Lock this browser'), async () => {
@@ -859,7 +870,7 @@ function render() {
     draw('tabs', open, () => tabs(open));
     for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
     if (open === 'accounts') draw('part-accounts', [people, S.account, S.offer, S.games, found], crewPart);
-    else if (open === 'general') draw('part-general', S.version, generalPart);
+    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look], generalPart);
     else {
       draw('modes', S.mode, modes);
       draw('pause', S.paused, pauser);

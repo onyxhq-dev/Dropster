@@ -34,9 +34,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const FILES: [(&str, &str, &[u8]); 9] = [
+const FILES: [(&str, &str, &[u8]); 10] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
+    ("/look.js", "text/javascript; charset=utf-8", include_bytes!("../web/look.js")),
     ("/style.css", "text/css; charset=utf-8", include_bytes!("../web/style.css")),
     ("/onest.woff2", "font/woff2", include_bytes!("../web/onest.woff2")),
     ("/icon.svg", "image/svg+xml", include_bytes!("../web/icon.svg")),
@@ -448,6 +449,19 @@ mod tests {
         }
         let answer = page.client.get(format!("{}/nothing", page.at)).send().await.unwrap();
         assert_eq!(answer.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn every_file_the_page_asks_for_is_served() {
+        let page = page(&temp_dir(), Some("right")).await;
+        let html = include_str!("../web/index.html");
+        let head = html.split("</head>").next().unwrap();
+        let files: Vec<&str> = head.split("=\"/").skip(1).map(|part| part.split('"').next().unwrap()).collect();
+        assert!(files.len() >= 5 && files.contains(&"look.js"), "{files:?}");
+        for file in files {
+            let answer = page.client.get(format!("{}/{file}", page.at)).send().await.unwrap();
+            assert_eq!(answer.status(), 200, "{file}");
+        }
     }
 
     #[tokio::test]
