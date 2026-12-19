@@ -348,7 +348,10 @@ function hero() {
     h('p', { class: 'lead' }, drop.need ? [h('b', { class: 'num' }, timed('left')), timed('yours')] : t('Full. Claiming it now.')),
     h('p', { class: 'who', id: 'who' }, timed('watching')),
     problem,
-    h('div', { class: 'acts phone' }, button(t('Refresh'), () => tell({ do: 'refresh' }), 'act low')),
+    S.current.by_hand && h('p', { class: 'who' }, t('You picked this game. It stays until its drops are done.')),
+    h('div', { class: S.current.by_hand ? 'acts' : 'acts phone' },
+      S.current.by_hand && button(t('Choose automatically'), () => tell({ do: 'mode', mode: S.mode }), 'act low'),
+      button(t('Refresh'), () => tell({ do: 'refresh' }), 'act low phone')),
   ];
 }
 
@@ -836,8 +839,8 @@ function render() {
   draw('foot', [S.account, name(), me().picture, S.paused, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required]);
   if (at === 'mining') {
-    const { campaign: id, drop, channel } = S.current ?? {};
-    draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
+    const { campaign: id, drop, channel, by_hand } = S.current ?? {};
+    draw('hero', [by_hand, S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel], channels);
     draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);

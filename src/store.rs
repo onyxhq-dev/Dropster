@@ -29,6 +29,7 @@ pub struct Settings {
     pub login: Option<String>,
     pub mode: Mode,
     pub games: Vec<String>,
+    pub pick: Option<String>,
     pub paused: bool,
     pub claimed: BTreeMap<String, i64>,
 }
