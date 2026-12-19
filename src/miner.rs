@@ -386,14 +386,16 @@ impl Miner {
     }
 
     async fn read_list(&mut self, now: i64) -> Result<i64> {
-        let list = self.list.fetch(&self.http, &self.dir).await.map_err(|e| match e {
-            Error::Data(_) => {
+        let list = match self.list.fetch(&self.http, &self.dir).await {
+            Ok(list) => list,
+            Err(Error::Wait(seconds)) => return Ok(now + i64::from(seconds)),
+            Err(Error::Data(_)) => {
                 self.listed = now;
-                Error::Net("campaign list".into())
+                return Err(Error::Net("campaign list".into()));
             }
-            Error::Net(_) => Error::Net("campaign list".into()),
-            e => e,
-        })?;
+            Err(Error::Net(_)) => return Err(Error::Net("campaign list".into())),
+            Err(e) => return Err(e),
+        };
         if let Some(list) = list {
             self.public = list;
             self.rebuild();
@@ -931,6 +933,9 @@ impl Miner {
         }
         if self.inventory.is_none() {
             return "Getting ready".into();
+        }
+        if self.public.is_empty() {
+            return "Waiting for the list of campaigns".into();
         }
         let mine: Vec<&Campaign> = self.all.iter().filter(|c| self.picked(c)).collect();
         if mine.is_empty() {
@@ -1764,6 +1769,19 @@ mod tests {
         let mut t = in_mode(world, Mode::EndingSoonest).await;
         t.run(MINUTE).await;
         assert_eq!((t.watching().as_str(), t.idle().contains("linked")), ("nobody", true));
+    }
+
+    #[tokio::test]
+    async fn a_list_service_that_asks_to_wait_is_not_a_problem() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.world(|w| w.list_status = 429);
+        t.run(10 * MINUTE).await;
+        assert_eq!((t.noted("campaign list"), t.state()["problem"].is_null()), (0, true));
+        assert_eq!(t.world(|w| w.asked("dropsalerts.com")), 3);
+        assert_eq!(t.idle(), "Waiting for the list of campaigns");
+        t.world(|w| w.list_status = 200);
+        t.run(4 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("Working again")), ("rust_one", 0));
     }
 
     #[tokio::test]

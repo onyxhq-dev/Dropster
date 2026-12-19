@@ -323,7 +323,7 @@ async fn handle(State(world): State<Shared>, request: Request) -> Response {
     let mut world = world.lock().unwrap();
     let (status, text) = world.answer(parts.method.as_str(), path, auth, header("if-none-match"), &body);
     let tag = format!("{}{}", world.campaigns.len(), world.empty_list);
-    (StatusCode::from_u16(status).unwrap(), [("etag", tag)], text).into_response()
+    (StatusCode::from_u16(status).unwrap(), [("etag", tag), ("retry-after", "270".into())], text).into_response()
 }
 
 pub async fn serve(world: &Shared) -> SocketAddr {

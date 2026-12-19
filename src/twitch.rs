@@ -230,6 +230,7 @@ impl List {
                 Ok(Some(list))
             }
             304 => Ok(None),
+            429 => Err(Error::Wait(answer.wait.unwrap_or(300).clamp(10, 3600))),
             status => Err(Error::Net(format!("the campaign list service answered with status {status}"))),
         }
     }

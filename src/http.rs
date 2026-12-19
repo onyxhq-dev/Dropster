@@ -71,14 +71,16 @@ impl Http {
             }
             body.extend_from_slice(&chunk);
         }
-        let etag = response.headers().get("etag").and_then(|e| e.to_str().ok()).map(str::to_owned);
-        Ok(Answer { status: response.status().as_u16(), etag, body })
+        let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
+        let (etag, wait) = (header("etag").map(str::to_owned), header("retry-after").and_then(|s| s.parse().ok()));
+        Ok(Answer { status: response.status().as_u16(), etag, wait, body })
     }
 }
 
 pub struct Answer {
     pub status: u16,
     pub etag: Option<String>,
+    pub wait: Option<u32>,
     pub body: Vec<u8>,
 }
 
