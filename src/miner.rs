@@ -1013,7 +1013,7 @@ impl Miner {
             })
             .collect();
         json!({
-            "id": c.id, "name": c.name, "game": c.game.name, "game_id": c.game.id, "cover": c.game.cover,
+            "id": c.id, "name": c.name, "game": c.game.name, "cover": c.game.cover,
             "starts": c.starts_at, "ends": c.ends_at, "linked": c.linked, "free": c.free(), "link_url": c.link_url,
             "aside": self.attempts.get(&c.id).map(|a| a.until).filter(|until| *until > now), "drops": drops,
         })

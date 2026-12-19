@@ -1,7 +1,7 @@
 @font-face{font-family:Onest;src:url(/onest.woff2) format("woff2");font-weight:100 900;font-display:swap}
 *{box-sizing:border-box;margin:0}
 html{background:#000;color-scheme:dark;-webkit-text-size-adjust:100%}
-body{--k:#40c8ff;--dim:rgba(255,255,255,.74);--line:#26262a;--off:#2c2c31;--raise:#222226;
+body{--k:#fff;--dim:rgba(255,255,255,.74);--line:#26262a;--off:#2c2c31;--raise:#222226;
   background:#000;color:#fff;font:15px/1.45 Onest,"Segoe UI",system-ui,sans-serif;min-height:100vh;overflow-wrap:break-word}
 button,input{font:inherit;color:inherit}
 button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
@@ -78,11 +78,12 @@ nav [aria-current] svg{color:var(--k)}
 .who.wait,.note{color:#ffd98a}
 .note{margin-top:12px;max-width:44em}
 .side{grid-area:side;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:18px 48px;align-content:start}
-#channels ul{margin-top:8px;padding-right:12px;max-height:var(--list);overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a3a40 transparent}
+#channels ul{margin:8px 0 0 -10px;padding:0 12px 0 10px;max-height:var(--list);overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a3a40 transparent}
 .ch{display:grid;grid-template-columns:10px minmax(0,1fr) auto 76px;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
 .ch:first-child{border-top:0}
 .ch i{width:8px;height:8px;border-radius:50%;background:#4fdc93}
-.ch.cur i{background:var(--k);box-shadow:0 0 0 3px rgba(255,255,255,.2)}
+.ch.cur i{position:relative;background:var(--k)}
+.ch.cur i::after{content:"";position:absolute;inset:-3px;border-radius:50%;background:var(--k);opacity:.35}
 .ch b{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ch small{font-size:14px;color:var(--dim);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ch .v{text-align:right;color:var(--dim)}
@@ -237,4 +238,8 @@ h1+.block{border-top:0}
   input[type=search]{max-width:none}
   .toast{bottom:104px;width:max-content}
 }
-@media (prefers-reduced-motion:no-preference){.fill i,.stop::after{transition:width .6s}}
+@media (prefers-reduced-motion:no-preference){
+  .fill i,.stop::after{transition:width .6s}
+  .ch.cur i::after{inset:0;animation:pulse 1.800s ease-out infinite}
+}
+@keyframes pulse{from{opacity:.8}70%,to{transform:scale(2.600);opacity:0}}

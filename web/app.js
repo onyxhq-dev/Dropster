@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const COLORS = ['#ff5c57', '#ff9440', '#ffc83d', '#8fe36b', '#3ddc97', '#40c8ff', '#7aa2ff', '#b78cff', '#ff6fb5'];
+const PLAIN = '#fff';
 const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
 const MODES = [
   ['low_availability', 'Low availability first', 'Every game you have linked. The campaign with the least time to spare for its drops goes first.'],
@@ -53,6 +53,47 @@ function picture(address, className, lazy) {
   return e;
 }
 const cover = (address, width) => (address ?? '').replace(/-\d+x\d+(?=\.\w+$)/, `-${width}x${(width * 4) / 3}`);
+
+function strongest(img) {
+  const paper = Object.assign(document.createElement('canvas'), { width: 30, height: 40 }).getContext('2d', { willReadFrequently: true });
+  paper.drawImage(img, 0, 0, 30, 40);
+  const { data } = paper.getImageData(0, 0, 30, 40);
+  const hues = Array.from({ length: 24 }, () => [0, 0, 0, 0]);
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = data.subarray(i, i + 3);
+    const high = Math.max(r, g, b);
+    const vivid = high - Math.min(r, g, b);
+    if (vivid < 30) continue;
+    const hue = high === r ? (g - b) / vivid + 6 : high === g ? (b - r) / vivid + 2 : (r - g) / vivid + 4;
+    const weight = vivid * vivid;
+    hues[Math.floor(hue * 4) % 24].forEach((_, n, sum) => (sum[n] += weight * [r, g, b, 1][n]));
+  }
+  const around = hues.map((_, n) => [23, 0, 1].map(d => hues[(n + d) % 24]).reduce((a, b) => a.map((v, k) => v + b[k])));
+  const best = around.reduce((a, b) => (b[3] > a[3] ? b : a));
+  if (best[3] < 100000) return PLAIN;
+  const [r, g, b] = best.map(v => v / best[3]);
+  const [high, low] = [Math.max(r, g, b), Math.min(r, g, b)];
+  const hue = high === r ? (g - b) / (high - low) + 6 : high === g ? (b - r) / (high - low) + 2 : (r - g) / (high - low) + 4;
+  const light = (high + low) / 510;
+  const strength = (high - low) / 255 / (1 - Math.abs(2 * light - 1));
+  return `hsl(${Math.round(hue * 60) % 360} ${Math.round(Math.max(strength, 0.75) * 100)}% ${Math.round(Math.min(Math.max(light, 0.6), 0.72) * 100)}%)`;
+}
+
+const tones = new Map();
+function tone(c) {
+  const address = cover(c?.cover, 60);
+  if (address && !tones.has(address)) {
+    tones.set(address, PLAIN);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      tones.set(address, strongest(img));
+      render();
+    };
+    img.src = address;
+  }
+  return tones.get(address) ?? PLAIN;
+}
 
 const drawn = new Map();
 function draw(id, data, make) {
@@ -292,7 +333,7 @@ function bell() {
 }
 
 function tracks() {
-  return S.mining.map(campaign).filter(Boolean).map((c, i) => h('div', {},
+  return S.mining.map(campaign).filter(Boolean).map((c, i) => h('div', { css: { '--k': tone(c) } },
     i > 0 && h('h3', {}, `Twitch also counts ${c.game}: ${c.name}`), track(c)));
 }
 
@@ -551,8 +592,7 @@ function render() {
     if (a.hash === '#' + at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  const color = Number((currentCampaign() ?? campaign(S.queue[0]))?.game_id.slice(-6) ?? 5) || 5;
-  document.body.style.setProperty('--k', COLORS[color % COLORS.length]);
+  document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
   draw('notices', S.held, notices);
   bell();
   draw('foot', [S.account, S.paused, S.problem, S.next], foot);
@@ -562,7 +602,7 @@ function render() {
     draw('hero', [S.account, S.code, S.signed_out, S.paused, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel], channels);
     draw('log', S.activity.slice(0, 8), () => S.activity.slice(0, 8).map(logLine));
-    draw('tracks', [S.mining, S.mining.map(m => drops(campaign(m))), drop], tracks);
+    draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
     $('side').hidden = !S.account || !canMine();
   } else if (at === 'campaigns') {
