@@ -13,6 +13,8 @@ pub enum Error {
     Twitch(String),
     Data(&'static str),
     Io(String),
+    /// Something the person has to do, shown as it is.
+    User(&'static str),
 }
 
 impl Error {
@@ -33,6 +35,7 @@ impl fmt::Display for Error {
             Error::Twitch(s) => write!(f, "Twitch refused: {s}"),
             Error::Data(s) => write!(f, "unexpected answer: {s}"),
             Error::Io(s) => write!(f, "data folder: {s}"),
+            Error::User(s) => write!(f, "{s}"),
         }
     }
 }

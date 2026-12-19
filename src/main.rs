@@ -3,14 +3,16 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use drop_miner::account::{self, Account, Tokens, Who};
-use drop_miner::campaign::now;
+use drop_miner::campaign::{merge, now};
 use drop_miner::error::{Error, Result};
 use drop_miner::http::Http;
 use drop_miner::import::token_from_cookies;
+use drop_miner::twitch::{Twitch, campaigns};
 
 const USAGE: &str = "usage:
   drop-miner login                 sign in with a code
-  drop-miner import <cookies.jar>  take over the login of TwitchDropsMiner";
+  drop-miner import <cookies.jar>  take over the login of TwitchDropsMiner
+  drop-miner games                 list what can be earned now, shortest first";
 
 const MAX_IMPORT: u64 = 1024 * 1024;
 
@@ -30,11 +32,30 @@ async fn run(args: &[&str]) -> Result<ExitCode> {
     match args {
         ["login"] => login(&http, &dir).await,
         ["import", file] => import(&http, &dir, Path::new(file)).await,
+        ["games"] => games(&signed_in(http, &dir)?, &dir).await,
         _ => {
             eprintln!("{USAGE}");
             Ok(ExitCode::FAILURE)
         }
     }
+}
+
+fn signed_in(http: Http, dir: &Path) -> Result<Twitch> {
+    let account = account::load(dir).ok_or(Error::User("Not signed in, run: drop-miner login"))?;
+    Ok(Twitch::new(http, account))
+}
+
+async fn games(twitch: &Twitch, dir: &Path) -> Result<ExitCode> {
+    let (_, inventory) = twitch.inventory().await?;
+    let all = merge(campaigns(&twitch.http, dir).await?, &inventory);
+    let now = now();
+    let mut open: Vec<_> = all.iter().filter_map(|c| Some((c.need(c.next(now)?), c))).collect();
+    open.sort_by_key(|(need, _)| *need);
+    for (need, c) in open {
+        let ends = jiff::Timestamp::from_second(c.ends_at).unwrap_or_default();
+        println!("{need:>4} min  {}  {}  ends {ends}", c.game.name, c.name);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn login(http: &Http, dir: &Path) -> Result<ExitCode> {
@@ -69,9 +90,9 @@ async fn login(http: &Http, dir: &Path) -> Result<ExitCode> {
 
 async fn import(http: &Http, dir: &Path, file: &Path) -> Result<ExitCode> {
     if std::fs::metadata(file)?.len() > MAX_IMPORT {
-        return Err(Error::Data("this file is too large for a cookies.jar"));
+        return Err(Error::User("This file is too large for a cookies.jar"));
     }
-    let token = token_from_cookies(&std::fs::read(file)?).ok_or(Error::Data("no login in this file"))?;
+    let token = token_from_cookies(&std::fs::read(file)?).ok_or(Error::User("No login found in this file"))?;
     store(http, dir, Tokens { access: token, refresh: None }, account::new_device_id()).await?;
     Ok(ExitCode::SUCCESS)
 }
@@ -80,7 +101,7 @@ async fn import(http: &Http, dir: &Path, file: &Path) -> Result<ExitCode> {
 async fn store(http: &Http, dir: &Path, tokens: Tokens, device_id: String) -> Result<Account> {
     let Who { client_id, user_id, login, expires_in } = account::check(http, &tokens.access).await?;
     if ![account::TV, account::ANDROID].contains(&client_id.as_str()) {
-        return Err(Error::Data("this login belongs to a different Twitch app and cannot be used"));
+        return Err(Error::User("This login belongs to a different Twitch app and cannot be used"));
     }
     let account =
         Account { client_id, access_token: tokens.access, refresh_token: tokens.refresh, user_id, login, device_id };
