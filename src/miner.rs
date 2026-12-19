@@ -1050,9 +1050,6 @@ impl Miner {
             add(&Channel { id: String::new(), login: c.channel.clone(), viewers }, of);
             self.panel.iter().filter(|p| p.viewers > 0).take(30).for_each(|p| add(p, of));
         }
-        for of in queue.iter().take(5) {
-            candidates(of, &[]).iter().filter(|c| c.viewers > 0).take(3).for_each(|c| add(c, of));
-        }
 
         let shown_too =
             mining.iter().filter_map(|id| self.campaign(id)).filter(|c| !queue.iter().any(|q| q.id == c.id));
@@ -1617,14 +1614,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_channel_list_belongs_to_the_game_after_a_switch() {
+    async fn the_channel_list_holds_only_the_game_that_is_watched() {
+        let shown = |t: &Test| -> Vec<String> {
+            let state = t.state();
+            state["channels"].as_array().unwrap().iter().map(|c| c["login"].as_str().unwrap().to_owned()).collect()
+        };
         let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
         t.run(MINUTE).await;
+        assert_eq!(shown(&t), ["rust_one", "rust_two"]);
         t.say(Command::Switch { campaign: "tarkov".into(), channel: "tarkov_one".into() }).await.unwrap();
         t.run(5).await;
-        let state = t.state();
-        let mut channels = state["channels"].as_array().unwrap().iter();
-        assert!(channels.all(|c| c["login"].as_str().unwrap().starts_with("rust") == (c["game"] == "Rust")));
+        assert_eq!(shown(&t), ["tarkov_one"]);
     }
 
     #[tokio::test]
