@@ -11,6 +11,7 @@ use crate::error::Result;
 const SETTINGS: &str = "settings.json";
 const ACTIVITY: &str = "activity.json";
 const EVENTS: usize = 200;
+const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +46,8 @@ pub struct Event {
     pub at: i64,
     pub kind: Kind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
 }
 
 pub struct Store {
@@ -70,14 +73,33 @@ impl Store {
         write_file(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
     }
 
+    pub fn note_claim(&mut self, now: i64, name: &str, game: &str, image: &str) {
+        self.add(Event {
+            at: now,
+            kind: Kind::Claimed,
+            text: format!("Claimed {name} ({game})"),
+            image: image.to_owned(),
+        });
+    }
+
     pub fn note(&mut self, now: i64, kind: Kind, text: &str) {
         let known = |e: &Event| e.kind == kind && e.text == text && now - e.at < REPEAT;
         if kind == Kind::Problem && self.activity.iter().any(known) {
             return;
         }
-        println!("{} {}{text}", jiff::Timestamp::from_second(now).unwrap_or_default(), self.tag);
-        self.activity.push_front(Event { at: now, kind, text: text.to_owned() });
-        self.activity.truncate(EVENTS);
+        self.add(Event { at: now, kind, text: text.to_owned(), image: String::new() });
+    }
+
+    fn add(&mut self, event: Event) {
+        println!("{} {}{}", jiff::Timestamp::from_second(event.at).unwrap_or_default(), self.tag, event.text);
+        self.activity.push_front(event);
+        let (mut claims, mut others) = (CLAIMS, EVENTS);
+        self.activity.retain(|e| {
+            let room = if e.kind == Kind::Claimed { &mut claims } else { &mut others };
+            let keep = *room > 0;
+            *room -= usize::from(keep);
+            keep
+        });
         let body = serde_json::to_vec(&self.activity).expect("plain texts");
         if let Err(e) = write_file(&self.dir.join(ACTIVITY), &body) {
             println!("{e}");
@@ -140,6 +162,25 @@ mod tests {
             store.note(n, Kind::Info, &format!("{n}"));
         }
         assert_eq!((store.activity.len(), store.activity[0].at, store.activity[199].at), (200, 249, 50));
+    }
+
+    #[test]
+    fn claimed_drops_stay_longer_and_keep_their_picture() {
+        let dir = temp_dir();
+        let mut store = Store::open(&dir).unwrap();
+        for n in 0..120 {
+            store.note_claim(n, "Voucher", "Rust", "https://example.com/x.png");
+        }
+        for n in 200..500 {
+            store.note(n, Kind::Info, &format!("{n}"));
+        }
+        let store = Store::open(&dir).unwrap();
+        let claims: Vec<&Event> = store.activity.iter().filter(|e| e.kind == Kind::Claimed).collect();
+        assert_eq!((claims.len(), store.activity.len()), (100, 300));
+        assert_eq!((claims[0].at, claims[0].text.as_str()), (119, "Claimed Voucher (Rust)"));
+        assert_eq!(claims[99].image, "https://example.com/x.png");
+        std::fs::write(dir.join("activity.json"), br#"[{"at":1,"kind":"claimed","text":"Claimed A (B)"}]"#).unwrap();
+        assert_eq!(Store::open(&dir).unwrap().activity[0].image, "");
     }
 
     #[test]

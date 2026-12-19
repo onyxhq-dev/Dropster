@@ -532,15 +532,26 @@ function catalogRows() {
   });
 }
 
+function claimed() {
+  const list = S.activity.filter(e => e.kind === 'claimed').map(e => {
+    const [, name, game] = e.text.match(/^Claimed (.*) \((.*)\)$/) ?? [, e.text, ''];
+    return h('li', {}, picture(e.image || running(game).flatMap(c => c.drops).find(d => d.name === name)?.image, 'pic', true), h('strong', { title: name }, name),
+      h('small', {}, game), h('small', {}, h('time', {}, `${day(e.at)}, ${hour(e.at)}`)));
+  });
+  return [h('h2', {}, 'Claimed drops'), list.length ? h('ul', { class: 'drops scroll num' }, list)
+    : h('p', { class: 'empty' }, 'None yet. Every drop you get shows up here.')];
+}
+
 function events() {
-  if (!S.activity.length) return h('li', { class: 'empty' }, 'Nothing has happened yet.');
+  if (!S.activity.length) return [h('h2', {}, 'Log'), h('p', { class: 'empty' }, 'Nothing has happened yet.')];
   let last;
-  return S.activity.map(e => {
+  const lines = S.activity.map(e => {
     const title = day(e.at);
     const head = title !== last && h('li', { class: 'day' }, title);
     last = title;
     return [head, h('li', { class: e.kind }, h('time', {}, hour(e.at)), h('i'), h('span', {}, e.text))];
   });
+  return [h('h2', {}, 'Log'), h('ol', { class: 'scroll num' }, lines)];
 }
 
 function go(id) {
@@ -687,7 +698,10 @@ function render() {
     draw('filter', [filter, catalogAt], filters);
     draw('catalog', [filter, catalogAt, $('search').value, Boolean(S.account)], catalogRows);
   } else if (at === 'activity') {
-    draw('events', [S.activity, new Date().toDateString()], events);
+    loadCatalog();
+    const today = new Date().toDateString();
+    draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today], claimed);
+    draw('events', [S.activity, today], events);
   } else {
     draw('modes', S.mode, modes);
     $('list').hidden = !byList();
@@ -793,18 +807,23 @@ addEventListener('hashchange', () => {
 });
 let goal = null;
 let rest;
-$('shelf').addEventListener('wheel', e => {
-  const row = e.target.closest('.shelf');
+function spin(e) {
+  const row = e.target.closest('.scroll');
   if (!row || !e.cancelable || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-  const from = goal ?? row.scrollLeft;
-  const to = Math.min(row.scrollWidth - row.clientWidth, Math.max(0, from + e.deltaY * (e.deltaMode ? 40 : 1)));
-  if (Math.abs(to - from) < 1) return;
+  const end = row.scrollWidth - row.clientWidth;
+  const bottom = row.scrollHeight - row.clientHeight;
+  if (end < 2) {
+    if (bottom > 1 && (e.deltaY < 0 ? row.scrollTop < 1 : row.scrollTop > bottom - 1)) e.preventDefault();
+    return;
+  }
   e.preventDefault();
+  const to = Math.min(end, Math.max(0, (goal ?? row.scrollLeft) + e.deltaY * (e.deltaMode ? 40 : 1)));
   goal = to;
   clearTimeout(rest);
   rest = setTimeout(() => (goal = null), 400);
   row.scrollTo({ left: to, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-}, { passive: false });
+}
+for (const id of ['shelf', 'channels', 'claimed', 'events']) $(id).addEventListener('wheel', spin, { passive: false });
 $('notices').addEventListener('toggle', bell);
 $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);

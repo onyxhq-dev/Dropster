@@ -468,7 +468,7 @@ impl Miner {
             if claimed {
                 self.store.settings.claimed.insert(claim.drop_id, claim.ends_at);
                 self.store.save()?;
-                self.store.note(now, Kind::Claimed, &format!("Claimed {} ({})", claim.name, claim.game));
+                self.store.note_claim(now, &claim.name, &claim.game, &claim.image);
             } else {
                 refused = true;
                 let text = format!("Twitch did not hand out {} ({}) yet, trying again", claim.name, claim.game);
@@ -1276,6 +1276,11 @@ mod tests {
         assert_eq!(drops[0]["minutes"], drops[1]["minutes"]);
         t.run(12 * MINUTE).await;
         assert_eq!(t.state()["current"]["drop"], "r2");
+        let claim = t.miner.store.activity.iter().find(|e| e.kind == Kind::Claimed).unwrap();
+        assert_eq!(
+            (claim.text.as_str(), claim.image.as_str()),
+            ("Claimed Drop r1 (Rust)", "https://static-cdn.jtvnw.net/x.png")
+        );
         t.run(16 * MINUTE).await;
         assert_eq!(t.watching(), "tarkov_one");
         t.run(20 * MINUTE).await;
