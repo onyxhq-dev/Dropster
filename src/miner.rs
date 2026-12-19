@@ -2016,6 +2016,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn low_availability_gets_several_short_campaigns_that_end_together() {
+        let mut world = World::new(START);
+        world.campaign("big", "Rust", 0, &[("b1", 240)]).ends = START + 72 * HOUR;
+        world.channel("rust_one", "Rust");
+        world.channel("tarkov_one", "Tarkov");
+        world.channel("chess_one", "Chess");
+        let mut t = in_mode(world, Mode::LowAvailability).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.world(|w| {
+            w.campaign("x", "Tarkov", 0, &[("x1", 120)]).ends = START + 400 * MINUTE;
+            w.campaign("y", "Chess", 0, &[("y1", 120)]).ends = START + 400 * MINUTE;
+        });
+        t.run(9 * HOUR).await;
+        let mut got: Vec<String> = t.world(|w| w.claimed.iter().cloned().collect());
+        got.sort();
+        assert_eq!(got, ["b1", "x1", "y1"]);
+    }
+
+    #[tokio::test]
     async fn the_page_goes_back_to_the_watched_campaign_when_the_other_one_is_finished() {
         let mut world = two_games();
         world.live("rust_one").credits = Some("tarkov".into());

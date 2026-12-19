@@ -428,7 +428,7 @@ impl Campaign {
     }
 
     pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
-        !other.can_wait(self, now) && self.can_wait(other, now)
+        other.ends_at < self.ends_at && self.can_wait(other, now)
     }
 
     fn can_wait(&self, first: &Campaign, now: i64) -> bool {
