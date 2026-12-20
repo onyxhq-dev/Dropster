@@ -166,7 +166,7 @@ On Unraid, open the Docker page, click Check for Updates and then apply the upda
   accounts/   one folder for each further account, with the same folders inside
   ```
 
-- Going back to 0.1.1 or older starts empty, because it does not know the folders. To go back, stop Dropster and move the files out of `config` and `logs` one folder up, also inside every folder in `accounts`.
+- Going back to 0.1.1 or older starts empty, because it does not know the folders. To go back, stop Dropster and move the files out of `config` and `logs` one folder up, also inside every folder in `accounts`. 0.1.1 also needs `PASSWORD`. Files that an older version wrote after the sorting are not used, the log names them.
 - To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release`. `PORT`, `DATA_DIR`, `PASSWORD` and `DATA_KEY` can be set.
 

@@ -697,6 +697,7 @@ mod tests {
             Vault::open(&dir, Some("another key for it")).closed.clone().unwrap(),
             Vault::open(&temp_dir(), Some("no real key")).closed.clone().unwrap(),
             "{} in the data folder is damaged".into(),
+            "{} in the data folder cannot be moved to {}: {}".into(),
         ];
         for name in LANGUAGES {
             let words = language(name);

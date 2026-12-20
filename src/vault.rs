@@ -42,7 +42,7 @@ pub struct Vault {
     pub closed: Option<String>,
     pub taken: Vec<String>,
     pub sorted: bool,
-    pub stays: Vec<(String, String)>,
+    pub stays: Vec<String>,
     key: Option<(RandomizedNonceKey, [u8; HEAD])>,
 }
 
@@ -50,6 +50,10 @@ fn beside(path: &Path, end: &str) -> PathBuf {
     let mut other = path.as_os_str().to_owned();
     other.push(end);
     other.into()
+}
+
+fn before(folder: &Path, name: &str) -> PathBuf {
+    folder.join(Path::new(name).file_name().unwrap_or_default())
 }
 
 pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
@@ -87,40 +91,45 @@ impl Vault {
         self.key.is_some()
     }
 
-    fn folders(&self) -> Vec<PathBuf> {
-        let more = fs::read_dir(self.root.join(ACCOUNTS)).into_iter().flatten().flatten().map(|folder| folder.path());
-        std::iter::once(self.root.clone()).chain(more).collect()
+    fn folders(&self) -> Vec<(PathBuf, bool)> {
+        let more = fs::read_dir(self.root.join(ACCOUNTS))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|folder| (folder.path(), folder.file_name().to_string_lossy().parse::<u32>().is_ok()));
+        std::iter::once((self.root.clone(), true)).chain(more).collect()
     }
 
     fn sort(&mut self) -> Result<()> {
-        let numbered =
-            |folder: &PathBuf| folder.file_name().is_some_and(|name| name.to_string_lossy().parse::<u32>().is_ok());
-        for (at, folder) in self.folders().iter().enumerate().filter(|(at, folder)| *at == 0 || numbered(folder)) {
+        let sealed = |name| fs::read(self.root.join(name)).ok().filter(|body| body.starts_with(MARK));
+        let known = PRIVATE.into_iter().find_map(sealed).map(|mut body| {
+            body.truncate(HEAD);
+            body
+        });
+        for (folder, _) in self.folders().iter().filter(|(_, numbered)| *numbered) {
             for name in PRIVATE {
                 for end in ["", ".broken", ".tmp", ".broken.tmp"] {
-                    self.shift(folder, &format!("{name}{end}"))?;
+                    self.shift(folder, &format!("{name}{end}"), Some(known.as_deref()))?;
                 }
             }
-            for name in LISTS.iter().filter(|_| at == 0) {
-                let _ = self.shift(folder, name);
-            }
+        }
+        for name in LISTS {
+            let _ = self.shift(&self.root.clone(), name, None);
         }
         Ok(())
     }
 
-    fn shift(&mut self, folder: &Path, name: &str) -> Result<()> {
-        let new = folder.join(name);
-        let (Some(into), Some(file)) = (new.parent(), new.file_name()) else {
-            return Ok(());
-        };
-        let old = folder.join(file);
+    fn shift(&mut self, folder: &Path, name: &str, private: Option<Option<&[u8]>>) -> Result<()> {
+        let (old, new) = (before(folder, name), folder.join(name));
         if !old.is_file() {
             return Ok(());
         }
-        if new.symlink_metadata().is_ok() {
-            self.stays.push((self.place(&old), self.place(into)));
+        let other = |known| fs::read(&old).is_ok_and(|body| body.starts_with(MARK) && !body.starts_with(known));
+        if private.is_some_and(|known| new.symlink_metadata().is_ok() || known.is_some_and(other)) {
+            self.stays.push(self.place(&old));
             return Ok(());
         }
+        let into = new.parent().unwrap_or(folder);
         fs::create_dir_all(into).and_then(|()| fs::rename(&old, &new)).map_err(|e| {
             Error::User(format!("{} in the data folder cannot be moved to {}: {e}", self.place(&old), self.place(into)))
         })?;
@@ -129,10 +138,19 @@ impl Vault {
     }
 
     fn unlock(&mut self, key: Option<&str>) -> Result<()> {
-        let folders = self.folders();
-        let files: Vec<PathBuf> = folders.iter().flat_map(|folder| PRIVATE.map(|name| folder.join(name))).collect();
+        let mut files = vec![];
+        for (folder, numbered) in self.folders() {
+            for name in PRIVATE {
+                files.push((folder.join(name), true));
+                if numbered {
+                    files.push((before(&folder, name), false));
+                }
+            }
+        }
         let (mut sealed, mut plain, mut aside) = (vec![], vec![], false);
-        for (path, kept) in files.iter().flat_map(|path| [(path.clone(), true), (beside(path, ".broken"), false)]) {
+        for (path, kept) in
+            files.iter().flat_map(|(path, kept)| [(path.clone(), *kept), (beside(path, ".broken"), false)])
+        {
             if path.is_file() {
                 let body = fs::read(&path)?;
                 match (body.starts_with(MARK), kept) {
@@ -177,7 +195,7 @@ impl Vault {
             self.write(&path, &body)?;
             self.taken.push(self.place(&path));
         }
-        for partial in files.iter().flat_map(|path| [beside(path, ".tmp"), beside(path, ".broken.tmp")]) {
+        for partial in files.iter().flat_map(|(path, _)| [beside(path, ".tmp"), beside(path, ".broken.tmp")]) {
             if partial.is_file() {
                 fs::remove_file(partial)?;
             }
@@ -276,7 +294,11 @@ pub(crate) mod tests {
     ];
 
     fn sealed_with(dir: &Path, text: &str) -> Vault {
-        let mut head = [7; HEAD];
+        salted(dir, text, 7)
+    }
+
+    fn salted(dir: &Path, text: &str, salt: u8) -> Vault {
+        let mut head = [salt; HEAD];
         head[..MARK.len()].copy_from_slice(MARK);
         head[MARK.len()] = VERSION;
         let key = RandomizedNonceKey::new(&AES_256_GCM, &stretch(&head[MARK.len() + 1..], text.as_bytes())).unwrap();
@@ -714,7 +736,7 @@ pub(crate) mod tests {
     #[test]
     fn a_file_that_is_in_both_places_stays_and_is_named() {
         let dir = temp_dir();
-        for name in ["settings.json", "accounts/2/stats.json", "campaigns.json", "accounts/2/account.json.broken"] {
+        for name in ["settings.json", "accounts/2/stats.json", "accounts/2/account.json.broken"] {
             for (path, body) in [(dir.join(name), "before"), (dir.join(place(name)), "now")] {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 put(path, body).unwrap();
@@ -724,25 +746,142 @@ pub(crate) mod tests {
         for _ in 0..2 {
             let vault = Vault::open(&dir, None);
             assert!(vault.closed.is_none() && !vault.sorted);
-            let stays: Vec<(&str, &str)> = vault.stays.iter().map(|(name, folder)| (&**name, &**folder)).collect();
-            assert_eq!(
-                stays,
-                [
-                    ("settings.json", "config"),
-                    ("campaigns.json", "cache"),
-                    ("accounts/2/account.json.broken", "accounts/2/config"),
-                    ("accounts/2/stats.json", "accounts/2/logs"),
-                ]
-            );
+            assert_eq!(vault.stays, ["settings.json", "accounts/2/account.json.broken", "accounts/2/stats.json"]);
             assert_eq!(vault.read(&dir.join("config/settings.json")).unwrap().unwrap(), b"now");
             assert_eq!(files(&dir), saved);
         }
         put(dir.join("account.json"), b"SECRET login").unwrap();
         let vault = Vault::open(&dir, Some(KEY));
-        assert!(vault.closed.is_none() && vault.sorted && vault.stays.len() == 4);
+        assert!(vault.closed.is_none() && vault.sorted && vault.stays.len() == 3);
         assert_eq!(vault.read(&dir.join("config/account.json")).unwrap().unwrap(), b"SECRET login");
         assert_eq!(vault.read(&dir.join("config/settings.json")).unwrap().unwrap(), b"now");
-        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"before");
+        assert_eq!(vault.read(&dir.join("settings.json")).unwrap().unwrap(), b"before");
+        assert!(vault.taken.contains(&"settings.json".to_owned()) && files(&dir).iter().all(|f| f.1.starts_with(MARK)));
+    }
+
+    fn visit(dir: &Path, key: Option<&str>, added: u32) -> Vec<(PathBuf, Vec<u8>)> {
+        let vault = key.map(|key| salted(dir, key, 9));
+        let mut names: Vec<String> = OLD.map(str::to_owned).into();
+        for id in 3..3 + added {
+            names.extend(["account.json", "settings.json", "stats.json"].map(|file| format!("accounts/{id}/{file}")));
+        }
+        let mut written = vec![];
+        for name in names {
+            let body = format!("SECRET visit {name}").into_bytes();
+            let body = vault.as_ref().map_or(body.clone(), |v| sealed_as(v, &name, &body));
+            put(dir.join(&name), &body).unwrap();
+            written.push((dir.join(&name), body));
+        }
+        for name in LISTS_BEFORE {
+            put(dir.join(name), format!("visit {name}")).unwrap();
+        }
+        written
+    }
+
+    fn lists_are_from_the_visit(dir: &Path) {
+        for name in LISTS_BEFORE {
+            assert_eq!(fs::read(dir.join("cache").join(name)).unwrap(), format!("visit {name}").as_bytes());
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_visit_to_an_older_version_with_a_key_leaves_the_vault_as_it_was() {
+        for added in [0, 1, 3] {
+            let dir = temp_dir();
+            from_before(&dir, Some(KEY));
+            assert_eq!(Vault::open(&dir, Some(KEY)).closed, None);
+            let visited = visit(&dir, Some(KEY), added);
+            let vault = Vault::open(&dir, Some(KEY));
+            assert_eq!(vault.closed, None, "{added}");
+            assert!(vault.taken.is_empty() && vault.stays.len() == visited.len(), "{:?}", vault.stays);
+            assert!(vault.stays.contains(&format!("accounts/{}/account.json", 2 + added)), "{:?}", vault.stays);
+            reads_the_same(&vault, &dir);
+            lists_are_from_the_visit(&dir);
+            let saved = files(&dir);
+            for (path, body) in &visited {
+                assert_eq!(&fs::read(path).unwrap(), body, "{}", path.display());
+            }
+            assert_eq!(Vault::open(&dir, Some(OTHER)).closed.as_deref(), Some(WRONG_KEY));
+            let again = Vault::open(&dir, Some(KEY));
+            assert!(again.closed.is_none() && !again.sorted && again.taken.is_empty());
+            assert_eq!(again.stays.len(), visited.len());
+            reads_the_same(&again, &dir);
+            assert_eq!(files(&dir), saved);
+        }
+    }
+
+    #[test]
+    fn a_visit_without_a_key_leaves_the_files_from_before_in_use() {
+        let dir = temp_dir();
+        from_before(&dir, None);
+        assert_eq!(Vault::open(&dir, None).closed, None);
+        let visited = visit(&dir, None, 1);
+        let vault = Vault::open(&dir, None);
+        assert!(vault.closed.is_none() && vault.taken.is_empty());
+        assert_eq!(vault.stays.len(), OLD.len());
+        assert!(vault.stays.contains(&"accounts/2/stats.json".to_owned()), "{:?}", vault.stays);
+        reads_the_same(&vault, &dir);
+        lists_are_from_the_visit(&dir);
+        for (path, body) in visited.iter().filter(|(path, _)| path.exists()) {
+            assert_eq!(&fs::read(path).unwrap(), body);
+        }
+        assert_eq!(
+            vault.read(&dir.join("accounts/3/config/account.json")).unwrap().unwrap(),
+            b"SECRET visit accounts/3/account.json"
+        );
+        let saved = files(&dir);
+        let again = Vault::open(&dir, None);
+        assert!(again.closed.is_none() && !again.sorted && again.stays.len() == OLD.len());
+        assert_eq!(files(&dir), saved);
+    }
+
+    #[test]
+    fn after_a_visit_without_a_key_a_key_leaves_nothing_readable() {
+        let dir = temp_dir();
+        from_before(&dir, None);
+        assert_eq!(Vault::open(&dir, None).closed, None);
+        visit(&dir, None, 1);
+        for name in ["settings.json.tmp", "accounts/2/account.json.broken.tmp"] {
+            put(dir.join(name), b"SECRET half").unwrap();
+            put(dir.join(place(name)), b"SECRET half").unwrap();
+        }
+        let vault = Vault::open(&dir, Some(KEY));
+        assert_eq!(vault.closed, None);
+        for name in ["settings.json", "settings.json.broken", "accounts/2/activity.json.broken", "config/settings.json"]
+        {
+            assert!(vault.taken.contains(&name.to_owned()), "{name} {:?}", vault.taken);
+        }
+        reads_the_same(&vault, &dir);
+        let saved = files(&dir);
+        assert_eq!(saved.len(), 2 * OLD.len() + 3 + LISTS_BEFORE.len());
+        for (name, body) in &saved {
+            assert_eq!(body.starts_with(MARK), !name.contains("/cache/"), "{name}");
+            assert!(!holds(body, "SECRET") && !name.ends_with(".tmp"), "{name}");
+        }
+        let again = Vault::open(&dir, Some(KEY));
+        assert!(again.closed.is_none() && !again.sorted && again.taken.is_empty());
+        assert_eq!(files(&dir), saved);
+        for name in ["settings.json", "accounts/2/stats.json", "accounts/2/activity.json.broken"] {
+            fs::rename(dir.join(name), dir.join(place(name))).unwrap();
+        }
+        let moved = Vault::open(&dir, Some(KEY));
+        assert!(moved.closed.is_none() && moved.taken.is_empty());
+        for name in ["settings.json", "accounts/2/stats.json", "accounts/2/activity.json.broken"] {
+            assert_eq!(moved.read(&dir.join(place(name))).unwrap().unwrap(), format!("SECRET visit {name}").as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_first_sorting_moves_a_file_with_another_salt_too_and_names_it() {
+        let dir = temp_dir();
+        from_before(&dir, Some(KEY));
+        put(dir.join("settings.json"), sealed_as(&salted(&dir, KEY, 9), "settings.json", b"other")).unwrap();
+        let wanted = sorted(files(&dir));
+        let vault = Vault::open(&dir, Some(KEY));
+        assert_eq!(vault.closed.as_deref(), Some("config/settings.json in the data folder is damaged"));
+        assert!(vault.sorted && vault.stays.is_empty());
+        assert_eq!(files(&dir), wanted);
     }
 
     #[test]

@@ -39,8 +39,8 @@ async fn run(port: u16) -> Result<()> {
     if crew.vault.sorted {
         println!("The files in the data folder are now sorted into config, logs and cache");
     }
-    for (name, folder) in &crew.vault.stays {
-        println!("{name} stays where it is, there is already one in {folder}");
+    for name in &crew.vault.stays {
+        println!("{name} is not used, Dropster uses the files in config and logs. Delete it if you do not need it");
     }
     for name in &crew.vault.taken {
         println!("{name} was readable and is now encrypted");
