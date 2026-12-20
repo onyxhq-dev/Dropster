@@ -29,12 +29,12 @@ use crate::vault::{SALT, Vault, stretch};
 const COOKIE: &str = "dropster";
 const WIDGET: &str = "widget";
 const DAYS: i64 = 30;
-const KEY: &str = "session.key";
+const KEY: &str = "config/session.key";
 const FREE_TRIES: u32 = 5;
 const WAIT: i64 = 30;
 const MAX_BODY: usize = 1024 * 1024;
 const SILENCE: i64 = 10 * 60;
-const SAVED: &str = "password.hash";
+const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
 const FAR: &str = "Without a password Dropster only opens with the IP address of the server";
 const NAMED: [&str; 4] = ["host", "x-forwarded-host", "x-forwarded-for", "x-real-ip"];
@@ -979,7 +979,7 @@ mod tests {
     #[tokio::test]
     async fn a_cookie_and_a_widget_address_from_before_still_fit() {
         let dir = temp_dir();
-        std::fs::write(dir.join(super::KEY), [7; 32]).unwrap();
+        std::fs::write(dir.join("session.key"), [7; 32]).unwrap();
         let key = hmac::Key::new(hmac::HMAC_SHA256, &[&[7; 32][..], b"one"].concat());
         let hex = |text: &str| -> String {
             hmac::sign(&key, text.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()

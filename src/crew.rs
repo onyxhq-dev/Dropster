@@ -255,6 +255,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logins_in_the_places_from_before_mine_on_under_their_numbers() {
+        for key in [None, Some(KEY)] {
+            let dir = temp_dir();
+            account(&dir, "42", "one");
+            account(&dir.join("accounts/3"), "43", "two");
+            for folder in [dir.clone(), dir.join("accounts/3")] {
+                std::fs::rename(folder.join("config/account.json"), folder.join("account.json")).unwrap();
+                std::fs::remove_dir(folder.join("config")).unwrap();
+            }
+            let vault = Vault::open(&dir, key);
+            assert!(vault.closed.is_none() && vault.sorted);
+            let (crew, _world) = seated(vault).await;
+            crew.start().unwrap();
+            for (id, login) in [(1, "one"), (3, "two")] {
+                let state = until(&crew, id, |s| s["current"]["channel"] == "rust_one").await;
+                assert_eq!(state["account"]["login"], login);
+            }
+            assert_eq!(crew.add().unwrap(), 2);
+            crew.seats().values().for_each(|seat| seat.task.abort());
+            let inside = |folder: &Path| -> Vec<String> {
+                let mut names: Vec<String> =
+                    std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+                names.sort();
+                names
+            };
+            assert_eq!(inside(&dir), ["accounts", "cache", "config", "logs"]);
+            assert_eq!(inside(&dir.join("accounts/3")), ["config", "logs"]);
+        }
+    }
+
+    #[tokio::test]
     async fn an_account_is_added_kept_and_signed_out() {
         let dir = temp_dir();
         account(&dir, "42", "one");
@@ -267,14 +298,14 @@ mod tests {
             (world.confirmed, world.user) = (true, "43");
         }
         until(&crew, 2, |s| s["account"].is_object()).await;
-        assert!(dir.join("accounts/2/account.json").exists());
+        assert!(dir.join("accounts/2/config/account.json").exists());
         crew.tell(2, Command::SignOut).await.unwrap().unwrap();
-        assert!(!dir.join("accounts/2").exists() && dir.join("account.json").exists());
+        assert!(!dir.join("accounts/2").exists() && dir.join("config/account.json").exists());
         assert!(crew.tell(2, Command::Pause).await.is_none());
         assert_eq!(crew.people.borrow().keys().copied().collect::<Vec<_>>(), [1]);
         assert!(until(&crew, 2, |_| true).await["seat"] == 1);
         crew.tell(1, Command::SignOut).await.unwrap().unwrap();
-        assert!(dir.join("settings.json").exists());
+        assert!(dir.join("config/settings.json").exists());
         assert_eq!(crew.add().unwrap(), 1);
     }
 
@@ -289,7 +320,7 @@ mod tests {
         world.lock().unwrap().confirmed = true;
         let state = until(&crew, 2, |s| s["signed_out"].is_string()).await;
         assert!(state["account"].is_null() && state["signed_out"].as_str().unwrap().contains("already"));
-        assert!(!dir.join("accounts/2/account.json").exists());
+        assert!(!dir.join("accounts/2/config/account.json").exists());
     }
 
     async fn soon<T>(what: impl Future<Output = T>) -> T {
@@ -316,7 +347,7 @@ mod tests {
         account(&dir, "42", "one");
         let lost = dir.join("accounts/2");
         std::fs::create_dir_all(&lost).unwrap();
-        std::fs::write(lost.join("settings.json"), br#"{"login":"two","games":["Rust"]}"#).unwrap();
+        crate::vault::tests::put(lost.join("config/settings.json"), br#"{"login":"two","games":["Rust"]}"#).unwrap();
         let (crew, _world) = open(&dir).await;
         let state = until(&crew, 2, |s| s["seat"] == 2).await;
         assert!(state["signed_out"].as_str().unwrap().contains("ended the login") && state["account"].is_null());
@@ -326,7 +357,7 @@ mod tests {
         crew.tell(2, Command::SignOut).await.unwrap().unwrap();
         assert!(!lost.exists());
         until(&crew, 1, |s| s["current"].is_object()).await;
-        assert!(std::fs::read_to_string(dir.join("settings.json")).unwrap().contains("\"one\""));
+        assert!(std::fs::read_to_string(dir.join("config/settings.json")).unwrap().contains("\"one\""));
     }
 
     #[tokio::test]

@@ -54,7 +54,7 @@ Dropster needs no password, so everybody in your home network can open it. To ch
 
 - Without a password it only opens with an address inside your home network, like `http://192.168.1.10:8477` or `http://tower.local:8477`. Behind a domain of your own it needs a password first.
 - Add a password before the port can be reached from the internet, for example on a rented server, with a forwarded port or with public IPv6. Docker can hide where a visitor comes from, and Dropster then takes strangers for people in your home network.
-- Forgot it? Stop Dropster, delete `password.hash` in the data folder and start it again, then it opens without one. Or set `PASSWORD` in the settings of the container, it always wins over the one from the page.
+- Forgot it? Stop Dropster, delete `config/password.hash` in the data folder and start it again, then it opens without one. Or set `PASSWORD` in the settings of the container, it always wins over the one from the page.
 
 ## Versions
 
@@ -90,7 +90,6 @@ Copy the whole line, also the `=` at the end, and keep it in your password manag
 - The container log still shows the activity lines in readable form.
 - Files that are there already are encrypted at the first start with the key. What was on the disk before may still be found there with special tools until it is overwritten.
 - The lists of campaigns stay readable. They are the same for everybody.
-- Do not start an older Dropster that does not know `DATA_KEY` on encrypted data. It puts the files aside as `.broken` and starts empty. If it happened, stop it, and for every file that ends in `.broken` delete the file of the same name without that ending, then take the ending off.
 - A new key has to look like one from `openssl`: at least 43 characters, only letters, digits and `+ / = - _`. Data that was encrypted with another text before still opens with that text. Spaces at the ends do not count. Starting takes a moment longer with a key.
 
 </details>
@@ -158,7 +157,16 @@ On Unraid, open the Docker page, click Check for Updates and then apply the upda
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
 - While you watch Twitch yourself, pause it under Settings, Mining.
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
-- Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it, or set `DATA_KEY` to encrypt it. More accounts are in `accounts`, one folder each.
+- Everything is saved in the data folder, sorted like this. Older files are sorted at the first start.
+
+  ```
+  config/     the Twitch login, games, settings and password - do not share it, or set DATA_KEY to encrypt it
+  logs/       activity and statistics
+  cache/      the lists of campaigns, can be deleted any time
+  accounts/   one folder for each further account, with the same folders inside
+  ```
+
+- Going back to 0.1.1 or older starts empty, because it does not know the folders. To go back, stop Dropster and move the files out of `config` and `logs` one folder up, also inside every folder in `accounts`.
 - To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release`. `PORT`, `DATA_DIR`, `PASSWORD` and `DATA_KEY` can be set.
 

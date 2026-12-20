@@ -13,9 +13,9 @@ use crate::error::Result;
 use crate::letter::Letters;
 use crate::vault::Vault;
 
-const SETTINGS: &str = "settings.json";
-const ACTIVITY: &str = "activity.json";
-const STATS: &str = "stats.json";
+const SETTINGS: &str = "config/settings.json";
+const ACTIVITY: &str = "logs/activity.json";
+const STATS: &str = "logs/stats.json";
 const DAYS: usize = 400;
 const EVENTS: usize = 200;
 const CLAIMS: usize = 100;
@@ -337,12 +337,12 @@ mod tests {
     #[test]
     fn a_broken_settings_file_is_put_aside() {
         let dir = temp_dir();
-        std::fs::write(dir.join("settings.json"), b"{\"games\":[\"Ru").unwrap();
-        std::fs::write(dir.join("activity.json"), b"[").unwrap();
+        crate::vault::tests::put(dir.join("config/settings.json"), b"{\"games\":[\"Ru").unwrap();
+        crate::vault::tests::put(dir.join("logs/activity.json"), b"[").unwrap();
         let store = open(&dir).unwrap();
         assert!(store.settings.games.is_empty() && store.activity.is_empty());
-        assert!(dir.join("settings.json.broken").exists());
-        std::fs::write(dir.join("settings.json"), b"{\"games\":[\"Rust\"],\"later\":1}").unwrap();
+        assert!(dir.join("config/settings.json.broken").exists());
+        crate::vault::tests::put(dir.join("config/settings.json"), b"{\"games\":[\"Rust\"],\"later\":1}").unwrap();
         assert_eq!(open(&dir).unwrap().settings.games, ["Rust"]);
     }
 
@@ -370,7 +370,11 @@ mod tests {
         assert_eq!((claims.len(), store.activity.len()), (100, 300));
         assert_eq!((claims[0].at, claims[0].text.as_str()), (119, "Claimed Voucher (Rust)"));
         assert_eq!(claims[99].image, "https://example.com/x.png");
-        std::fs::write(dir.join("activity.json"), br#"[{"at":1,"kind":"claimed","text":"Claimed A (B)"}]"#).unwrap();
+        crate::vault::tests::put(
+            dir.join("logs/activity.json"),
+            br#"[{"at":1,"kind":"claimed","text":"Claimed A (B)"}]"#,
+        )
+        .unwrap();
         assert_eq!(open(&dir).unwrap().activity[0].image, "");
     }
 

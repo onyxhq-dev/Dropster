@@ -38,9 +38,9 @@ const MOST_LOGINS: usize = 100;
 const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
 const COPY: &str = "https://raw.githubusercontent.com/SunkwiBOT/twitch-drops-api/main";
-const DROPS: &str = "campaigns.json";
-const EVENTS: &str = "rewards.json";
-const BADGES: &str = "badges.json";
+const DROPS: &str = "cache/campaigns.json";
+const EVENTS: &str = "cache/rewards.json";
+const BADGES: &str = "cache/badges.json";
 const OLD: i64 = 60 * 60;
 const NET_PAUSE: i64 = 10;
 pub const LIST_PAUSE: i64 = 5 * 60;
@@ -586,9 +586,9 @@ mod tests {
         assert!(list.fetch(&http, 300, &mut one).await.unwrap_err().retryable());
         let heads = asked.join().unwrap();
         assert!(!heads[0].contains("if-none-match") && heads[1].contains("if-none-match: w/\"one\""));
-        std::fs::write(dir.join("campaigns.json"), b"half").unwrap();
+        crate::vault::tests::put(dir.join("cache/campaigns.json"), b"half").unwrap();
         let list = List::load(&dir);
-        assert!(list.all.is_empty() && !dir.join("campaigns.etag").exists());
+        assert!(list.all.is_empty() && !dir.join("cache/campaigns.etag").exists());
     }
 
     const DAY: i64 = 24 * 60 * 60;
@@ -651,7 +651,7 @@ mod tests {
         let (_world, http, dir) = offered().await;
         let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
         list.fetch(&http, now, &mut seen).await.unwrap();
-        std::fs::write(dir.join("badges.json"), b"{\"badg").unwrap();
+        crate::vault::tests::put(dir.join("cache/badges.json"), b"{\"badg").unwrap();
         let (mut list, mut seen) = (List::load(&dir), 0);
         assert_eq!(badges(&list.fetch(&http, now, &mut seen).await.unwrap().unwrap()), 12);
     }
@@ -710,7 +710,8 @@ mod tests {
         let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
         list.fetch(&http, now, &mut seen).await.unwrap();
         let live = list.all[0].live.len();
-        let copy = std::fs::read_to_string(dir.join("campaigns.json")).unwrap().replace("liveChannels", "nothing");
+        let copy =
+            std::fs::read_to_string(dir.join("cache/campaigns.json")).unwrap().replace("liveChannels", "nothing");
         world.lock().unwrap().list_status = 429;
         world.lock().unwrap().copies.insert("drops.json", copy);
         let (mut list, mut seen) = (List::load(&dir), 0);

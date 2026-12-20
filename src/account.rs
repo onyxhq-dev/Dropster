@@ -17,7 +17,7 @@ const TV_AGENT: &str =
 const ANDROID_AGENT: &str =
     "Dalvik/2.1.0 (Linux; U; Android 16; SM-S911B Build/TP1A.220624.014) tv.twitch.android.app/31.8.0/3108006";
 const OAUTH: &str = "https://id.twitch.tv/oauth2";
-const FILE: &str = "account.json";
+const FILE: &str = "config/account.json";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -204,9 +204,9 @@ pub(crate) mod tests {
         let dir = temp_dir();
         let vault = Vault::open(&dir, None);
         assert!(load(&vault, &dir).unwrap().is_none());
-        std::fs::write(dir.join("account.json"), b"{\"client_id\":\"ue").unwrap();
+        crate::vault::tests::put(dir.join("config/account.json"), b"{\"client_id\":\"ue").unwrap();
         assert!(load(&vault, &dir).unwrap().is_none());
-        assert!(dir.join("account.json.broken").exists());
+        assert!(dir.join("config/account.json.broken").exists());
         sample().save(&vault, &dir).unwrap();
         assert_eq!(load(&vault, &dir).unwrap().unwrap().login, "someone");
     }

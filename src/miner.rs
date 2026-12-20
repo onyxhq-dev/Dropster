@@ -2361,7 +2361,7 @@ mod tests {
             (&codes[1]["name"], &codes[1]["code"], codes.as_array().unwrap().len()),
             (&json!(odd), &json!(""), 2)
         );
-        for file in ["settings.json", "activity.json"] {
+        for file in ["config/settings.json", "logs/activity.json"] {
             assert!(!std::fs::read_to_string(t.dir.join(file)).unwrap_or_default().contains("ABCD"), "{file}");
         }
         t.say(Command::SignOut).await.unwrap();
@@ -3067,7 +3067,7 @@ mod tests {
     async fn a_pick_that_cannot_be_saved_is_still_mined() {
         let mut t = Test::new(long_tarkov(), &["Rust"]).await;
         t.run(2 * MINUTE).await;
-        let file = t.dir.join("settings.json");
+        let file = t.dir.join("config/settings.json");
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir_all(file.join("full")).unwrap();
         assert!(t.say(pick()).await.is_err());
@@ -3841,7 +3841,7 @@ mod tests {
         t.world(|w| w.confirmed = true);
         t.run(20 * MINUTE).await;
         let catalog = t.say(Command::Catalog).await.unwrap();
-        let activity = std::fs::read_to_string(t.dir.join("activity.json")).unwrap();
+        let activity = std::fs::read_to_string(t.dir.join("logs/activity.json")).unwrap();
         for text in [waiting, t.page.borrow().clone(), catalog, activity] {
             for secret in [TOKEN, "DEVICECODE", "SIGNATURE", "PLAYBACK", "\"42\"", "claim-"] {
                 assert!(!text.contains(secret), "{secret}");

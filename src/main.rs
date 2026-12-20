@@ -36,6 +36,12 @@ async fn run(port: u16) -> Result<()> {
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Dropster {} is on port {port}", env!("CARGO_PKG_VERSION"));
+    if crew.vault.sorted {
+        println!("The files in the data folder are now sorted into config, logs and cache");
+    }
+    for (name, folder) in &crew.vault.stays {
+        println!("{name} stays where it is, there is already one in {folder}");
+    }
     for name in &crew.vault.taken {
         println!("{name} was readable and is now encrypted");
     }
