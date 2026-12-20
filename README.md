@@ -31,12 +31,10 @@
 
 ## Install on Unraid
 
-Put this folder on the server, open the terminal and run:
+Open the terminal of the server and run:
 
 ```sh
-cd /path/to/this/folder
-docker build -t dropster .
-cp unraid/dropster.xml /boot/config/plugins/dockerMan/templates-user/my-dropster.xml
+wget -O /boot/config/plugins/dockerMan/templates-user/my-dropster.xml https://raw.githubusercontent.com/onyxhq-dev/Dropster/main/unraid/dropster.xml
 mkdir -p /mnt/user/appdata/dropster && chown 99:100 /mnt/user/appdata/dropster
 ```
 
@@ -45,11 +43,20 @@ Then on the Docker page: Add Container, choose the template `dropster`, fill in 
 ## Install anywhere else
 
 ```sh
-docker build -t dropster .
-docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-one -v dropster:/data dropster
+docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-a-long-one -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
 ```
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. Add `-e DATA_KEY=a-long-random-text` to encrypt the saved data, see below.
+
+## Versions
+
+| Package | What it is |
+|---|---|
+| `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
+| `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
+| `ghcr.io/onyxhq-dev/dropster:0.1.0` | One release that never changes. |
+
+They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines.
 
 ## Encrypt the data
 
@@ -131,7 +138,7 @@ In Home Assistant the same address works as a `rest` sensor.
 
 ## Update
 
-Replace the folder with the new version and run `docker build -t dropster .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
+On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again. Login and games stay.
 
 ## Good to know
 
@@ -140,6 +147,7 @@ Replace the folder with the new version and run `docker build -t dropster .` aga
 - While you watch Twitch yourself, pause it under Settings, Mining.
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
 - Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it, or set `DATA_KEY` to encrypt it. More accounts are in `accounts`, one folder each.
+- To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.
 
 ## Thanks
