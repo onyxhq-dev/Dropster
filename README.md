@@ -150,6 +150,10 @@ On Unraid, open the Docker page, click Check for Updates and then apply the upda
 - To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.
 
+## License
+
+Copyright (C) 2026 onyxhq-dev. Dropster is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it. If you pass on a changed version, it has to stay under the same license, with its source code. It comes without any warranty.
+
 ## Thanks
 
 To [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [twitch-miner](https://github.com/SunkwiBOT/twitch-miner) for showing how Twitch drops work. Their licenses and the one of the font are in [THIRD_PARTY.md](THIRD_PARTY.md).

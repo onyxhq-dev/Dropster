@@ -10,7 +10,7 @@ FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /src/target/release/dropster /dropster
 COPY --from=build --chown=99:100 /empty /data
-COPY THIRD_PARTY.md /
+COPY LICENSE THIRD_PARTY.md /
 ENV DATA_DIR=/data
 USER 99:100
 VOLUME /data

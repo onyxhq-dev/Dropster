@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['.github/workflows/packages.yml', 'Cargo.*', 'Dockerfile', 'THIRD_PARTY.md', 'src/**', 'tests/**', 'web/**']
+    paths: ['.github/workflows/packages.yml', 'Cargo.*', 'Dockerfile', 'LICENSE', 'THIRD_PARTY.md', 'src/**', 'tests/**', 'web/**']
   workflow_dispatch:
 
 permissions:
@@ -51,6 +51,7 @@ jobs:
           docker build -t dropster \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=GPL-3.0-only \
             --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
       - name: Publish
         env:
