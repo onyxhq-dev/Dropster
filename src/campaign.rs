@@ -118,18 +118,8 @@ pub fn now() -> i64 {
 
 #[derive(Deserialize)]
 struct RawList<'a> {
-    #[serde(borrow, default)]
-    games: Vec<RawListGame<'a>>,
-    #[serde(borrow, default)]
-    campaigns: Vec<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct RawListGame<'a> {
     #[serde(borrow)]
-    rewards: Vec<&'a RawValue>,
-    #[serde(rename = "gameBoxArtURL")]
-    cover: Option<String>,
+    campaigns: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -343,7 +333,7 @@ impl RawDrop {
                 .map(|b| Reward {
                     id: b.id,
                     name: b.name.unwrap_or_default(),
-                    badge: matches!(b.distribution_type.as_deref(), Some("BADGE" | "EMOTE")),
+                    badge: matches!(b.distribution_type.as_deref(), Some("BADGE" | "EMOTE" | "UNKNOWN")),
                     image: picture(b.image),
                     link: String::new(),
                 })
@@ -364,13 +354,10 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let list: RawList = serde_json::from_slice(body).map_err(|_| Error::Data("campaign list"))?;
     let mut known = HashSet::new();
     let all: Vec<Campaign> = list
-        .games
+        .campaigns
         .iter()
-        .flat_map(|g| g.rewards.iter().map(move |raw| (g.cover.as_ref(), raw)))
-        .chain(list.campaigns.iter().map(|raw| (None, raw)))
-        .filter_map(|(cover, raw)| {
-            let mut campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
-            campaign.game.cover = campaign.game.cover.or_else(|| cover.cloned());
+        .filter_map(|raw| {
+            let campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
             matches!(campaign.status.as_deref(), Some("ACTIVE" | "UPCOMING")).then(|| campaign.read())?
         })
         .filter(|c| known.insert(c.id.clone()))
@@ -682,7 +669,6 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     pub(crate) const LIST: &[u8] = include_bytes!("../tests/fixtures/campaign-list.json");
-    pub(crate) const COPY: &[u8] = include_bytes!("../tests/fixtures/campaign-copy.json");
     const INVENTORY: &[u8] = include_bytes!("../tests/fixtures/inventory.json");
     static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| at("2026-12-19T00:00:00Z"));
 
@@ -708,18 +694,21 @@ pub(crate) mod tests {
         assert_eq!(named(&l, "Holidays in Atreia").drops.len(), 7);
     }
     #[test]
-    fn the_copy_says_the_same_as_the_list() {
-        let mut list = parse_list(LIST).unwrap();
-        list.iter_mut().for_each(|c| c.live.clear());
-        assert_eq!(format!("{list:#?}"), format!("{:#?}", parse_list(COPY).unwrap()));
+    fn badges_and_emotes_need_no_link_and_the_list_calls_emotes_unknown() {
+        for (kind, free) in [("BADGE", true), ("EMOTE", true), ("UNKNOWN", true), ("IN_GAME_ITEM", false)] {
+            let mut v: Value = serde_json::from_slice(LIST).unwrap();
+            v["campaigns"][0]["drops"][0]["rewards"][0]["kind"] = json!(kind);
+            let all = parse_list(v.to_string().as_bytes()).unwrap();
+            assert_eq!(all[0].drops[0].rewards[0].badge, free, "{kind}");
+        }
     }
     #[test]
     fn announced_campaigns_are_known_and_wait_for_their_start() {
         let mut v: Value = serde_json::from_slice(LIST).unwrap();
-        let soon = &mut v["games"][0]["rewards"][0];
+        let soon = &mut v["campaigns"][0];
         let (id, start) = (soon["id"].as_str().unwrap().to_owned(), "2026-12-20T10:00:00Z");
         (soon["status"], soon["startAt"]) = (json!("UPCOMING"), json!(start));
-        for drop in soon["timeBasedDrops"].as_array_mut().unwrap() {
+        for drop in soon["drops"].as_array_mut().unwrap() {
             drop["startAt"] = json!(start);
         }
         let all = parse_list(v.to_string().as_bytes()).unwrap();
@@ -744,7 +733,7 @@ pub(crate) mod tests {
     #[test]
     fn one_broken_campaign_does_not_lose_the_others() {
         let mut v: Value = serde_json::from_slice(LIST).unwrap();
-        v["games"][0]["rewards"][0]["endAt"] = json!("soon");
+        v["campaigns"][0]["endAt"] = json!("soon");
         assert_eq!(parse_list(v.to_string().as_bytes()).unwrap().len(), 8);
         assert!(parse_list(b"<html>").is_err());
     }

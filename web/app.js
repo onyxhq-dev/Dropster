@@ -1024,7 +1024,8 @@ function crewPart() {
 
 function finder(input, list) {
   let [timer, turn, at] = [0, 0, -1];
-  const box = h('ul', { id: 'found', class: 'found', role: 'listbox', 'aria-label': input.placeholder, hidden: true });
+  const box = h('ul', { id: 'found', class: 'picks', role: 'listbox', 'aria-label': input.placeholder, hidden: true });
+  const note = h('p', { class: 'dim', role: 'status' });
   const rows = () => [...box.querySelectorAll('[role=option]')];
   const mark = to => {
     at = to;
@@ -1036,7 +1037,7 @@ function finder(input, list) {
     box.hidden = !open;
     input.setAttribute('aria-expanded', open);
     mark(-1);
-    if (open) box.scrollIntoView({ block: 'nearest' });
+    if (open) [box, input].forEach(e => e.scrollIntoView({ block: 'nearest' }));
   };
   const stop = () => {
     clearTimeout(timer);
@@ -1056,9 +1057,10 @@ function finder(input, list) {
     const mine = ++turn;
     const all = await ask('/api/search', JSON.stringify(input.value.trim())).then(JSON.parse).catch(() => null);
     if (mine !== turn) return;
-    const fresh = all?.filter(c => !S[list].includes(c.login));
-    box.replaceChildren(...(fresh?.length ? fresh.map(row) : [h('li', { class: 'dim' }, t('No channel found'))]));
-    show(!!all && (fresh.length > 0 || !all.length));
+    const fresh = all?.filter(c => !S[list].includes(c.login)) ?? [];
+    box.replaceChildren(...fresh.map(row));
+    note.textContent = all?.length === 0 ? t('No channel found') : '';
+    show(fresh.length > 0);
   };
   const keys = {
     ArrowDown: () => mark((at + 1) % rows().length),
@@ -1067,18 +1069,19 @@ function finder(input, list) {
     Escape: stop,
   };
   box.addEventListener('mousedown', e => e.preventDefault());
-  input.addEventListener('blur', stop);
+  input.addEventListener('blur', () => document.querySelector(':active') ? addEventListener('mouseup', () => setTimeout(stop), { once: true }) : stop());
   input.addEventListener('input', () => {
     clearTimeout(timer);
-    if (input.value.trim().length < 2) return stop();
-    timer = setTimeout(look, 250);
+    if (input.value.trim().length > 1) return (timer = setTimeout(look, 250));
+    note.textContent = '';
+    stop();
   });
   input.addEventListener('keydown', e => {
-    if (box.hidden || !keys[e.key] || (e.key !== 'Escape' && !rows().length) || (e.key === 'Enter' && at < 0)) return;
+    if (box.hidden || !keys[e.key] || (e.key === 'Enter' && at < 0)) return;
     e.preventDefault();
     keys[e.key]();
   });
-  return box;
+  return [box, note];
 }
 
 function wishes(list, title, text, label, games) {

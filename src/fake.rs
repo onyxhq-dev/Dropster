@@ -299,7 +299,7 @@ impl World {
             .collect();
         let mut campaign = json!({
             "id": c.id, "name": format!("Campaign {}", c.id), "status": if c.starts > self.now { "UPCOMING" } else { "ACTIVE" },
-            "game": {"id": format!("id-{}", c.game), "displayName": c.game, "slug": c.game.to_lowercase()},
+            "game": {"id": format!("id-{}", c.game), "displayName": c.game, "slug": c.game.to_lowercase(), "boxArtURL": "https://static-cdn.jtvnw.net/ttv-boxart/1-120x160.jpg"},
             "startAt": time(c.starts), "endAt": time(c.ends), "accountLinkURL": "https://example.com/link",
             "allow": {"isEnabled": !c.allowed.is_empty(), "channels": c.allowed.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
             "timeBasedDrops": drops,
@@ -485,15 +485,13 @@ impl World {
         let login = file.split(['.', '-']).next().unwrap_or_default().to_owned();
         let ok = |v: Value| (200, v.to_string());
         match path.trim_start_matches('/').split('/').next().unwrap() {
-            "dropsalerts.com" => {
+            "api.twitch-alerts.com" if file == "campaigns" => {
                 let all: Vec<Value> =
                     self.campaigns.iter().filter(|_| !self.empty_list).map(|c| self.raw(c, false)).collect();
                 let tag = format!("{}{}", self.campaigns.len(), self.empty_list);
                 match (self.list_status, etag == Some(&tag)) {
                     (200, true) => (304, String::new()),
-                    (200, false) => ok(
-                        json!({"games": [{"gameBoxArtURL": "https://static-cdn.jtvnw.net/ttv-boxart/1-120x160.jpg", "rewards": all}]}),
-                    ),
+                    (200, false) => ok(json!({"campaigns": all})),
                     (status, _) => (status, String::new()),
                 }
             }

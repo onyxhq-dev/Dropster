@@ -818,6 +818,7 @@ impl Miner {
     fn place_codes(&mut self) {
         let (known, mut new) = (&mut self.store.settings.redeem, false);
         for code in &mut self.codes {
+            let key = format!("{} {}", code.at, code.name);
             let prize = |c: &Campaign| {
                 let mut all = c.drops.iter().flat_map(|d| &d.rewards);
                 let named = all.clone().find(|r| same(&r.name, &code.name));
@@ -826,9 +827,9 @@ impl Miner {
             };
             let events = self.public.iter().filter(|c| c.event && c.starts_at <= code.at);
             if let Some((_, game, link)) = events.filter_map(prize).max() {
-                new |= known.insert(code.name.clone(), (game.clone(), link.clone())) != Some((game, link));
+                new |= known.insert(key.clone(), (game.clone(), link.clone())) != Some((game, link));
             }
-            if let Some((game, link)) = known.get(&code.name) {
+            if let Some((game, link)) = known.get(&key) {
                 code.game.clone_from(game);
                 if code.link.is_empty() {
                     code.link.clone_from(link);
@@ -1490,6 +1491,7 @@ impl Miner {
             login: old.login,
             claimed: old.claimed,
             told: old.told,
+            redeem: old.redeem,
             paused: old.paused,
             pick: None,
             awake: 0,
@@ -2438,6 +2440,41 @@ mod tests {
         }
         let copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
         assert!(!copy.to_string().contains("rust.example"));
+    }
+
+    #[tokio::test]
+    async fn codes_with_the_same_name_keep_their_own_game() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
+        let event = |game: &str, at: i64| {
+            let pack = json!({"id": "r", "name": "Starter Pack"});
+            let group = json!({"id": game, "rewardIds": ["r"], "requirement": {}});
+            let all = json!({"campaigns": [{"id": game, "name": game, "startAt": time(at), "endAt": time(at + 100),
+                "game": {"id": game, "name": game, "slug": game}, "externalUrl": format!("https://{game}.example/"),
+                "rewards": [pack], "groups": [group]}]});
+            crate::event::parse_events(all.to_string().as_bytes(), b"").unwrap()
+        };
+        let code = |at: i64| Voucher { at, name: "Starter Pack".into(), ..Voucher::default() };
+        let mut games = |public: Vec<Campaign>| {
+            (t.miner.public, t.miner.codes) = (public, vec![code(1050), code(150)]);
+            t.miner.place_codes();
+            t.miner.codes.iter().map(|c| c.game.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(games(event("alpha", 100)), ["alpha", "alpha"]);
+        assert_eq!(games([event("alpha", 100), event("beta", 1000)].concat()), ["beta", "alpha"]);
+        assert_eq!(games(event("beta", 1000)), ["beta", "alpha"]);
+        assert_eq!(games(Vec::new()), ["beta", "alpha"]);
+    }
+
+    #[tokio::test]
+    async fn a_restore_does_not_touch_what_is_known_about_the_codes() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        let place = |name: &str| (name.to_owned(), format!("https://{name}.example/"));
+        t.miner.store.settings.redeem.insert("Pets".into(), place("rust"));
+        let mut copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
+        copy["redeem"] = json!({"Pets": place("other")});
+        t.say(Command::Restore { copy }).await.unwrap();
+        assert_eq!(t.miner.store.settings.redeem["Pets"], place("rust"));
     }
 
     #[tokio::test]
@@ -3392,11 +3429,11 @@ mod tests {
         t.run(MINUTE).await;
         let before = t.world(|w| {
             w.empty_list = true;
-            w.asked("dropsalerts")
+            w.asked("twitch-alerts")
         });
         t.run(50 * MINUTE).await;
         assert!(t.miner.all.len() == 2 && t.state()["problem"].as_str().unwrap().contains("campaign list"));
-        assert!(t.world(|w| w.asked("dropsalerts")) - before <= 5);
+        assert!(t.world(|w| w.asked("twitch-alerts")) - before <= 5);
     }
 
     #[tokio::test]
@@ -3580,7 +3617,7 @@ mod tests {
         t.world(|w| w.list_status = 429);
         t.run(10 * MINUTE).await;
         assert_eq!((t.noted("campaign list"), t.state()["problem"].is_null()), (0, true));
-        assert_eq!(t.world(|w| w.asked("dropsalerts.com")), 3);
+        assert_eq!(t.world(|w| w.asked("twitch-alerts.com")), 3);
         assert_eq!(t.idle(), "Waiting for the list of campaigns");
         t.world(|w| w.list_status = 200);
         t.run(4 * MINUTE).await;

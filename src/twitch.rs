@@ -39,7 +39,7 @@ const STANDING: &str = "query Events($login: String!) { currentUser { selectedBa
 const MOST_LOGINS: usize = 100;
 
 const GQL: &str = "https://gql.twitch.tv/gql";
-const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
+const LIST: &str = "https://api.twitch-alerts.com/drops/campaigns";
 const COPY: &str = "https://raw.githubusercontent.com/SunkwiBOT/twitch-drops-api/main";
 const DROPS: &str = "cache/campaigns.json";
 const EVENTS: &str = "cache/rewards.json";
@@ -64,7 +64,7 @@ pub struct Show {
     broadcast: String,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Voucher {
     pub at: i64,
     pub name: String,
@@ -683,7 +683,7 @@ mod tests {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
         world.copies.insert("rewards.json", text(crate::event::tests::EVENTS));
         world.copies.insert("badges.json", text(crate::event::tests::BADGES));
-        world.copies.insert("drops.json", text(crate::campaign::tests::COPY));
+        world.copies.insert("drops.json", text(crate::campaign::tests::LIST));
         let world = std::sync::Arc::new(std::sync::Mutex::new(world));
         let http = Http::fake(crate::fake::serve(&world).await);
         (world, http, crate::account::tests::temp_dir())
@@ -745,9 +745,9 @@ mod tests {
         list.fetch(&http, now, &mut seen).await.unwrap();
         for (later, status) in [(600, 503), (1200, 429)] {
             world.lock().unwrap().list_status = status;
-            let before = world.lock().unwrap().asked("api/twitch/drops");
+            let before = world.lock().unwrap().asked("drops/campaigns");
             assert!(list.fetch(&http, now + later, &mut seen).await.is_err());
-            assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), before + 1);
+            assert_eq!(world.lock().unwrap().asked("drops/campaigns"), before + 1);
         }
         assert_eq!(world.lock().unwrap().asked("drops.json"), 0);
         let copied = list.fetch(&http, now + 3 * 3600, &mut seen).await.unwrap().unwrap();
@@ -831,11 +831,11 @@ mod tests {
         world.lock().unwrap().list_wait = 3600;
         let (mut list, mut one, mut two, now) = (List::load(&dir), 0, 0, crate::campaign::now());
         list.fetch(&http, now, &mut one).await.unwrap();
-        let asked = world.lock().unwrap().asked("api/twitch/drops");
+        let asked = world.lock().unwrap().asked("drops/campaigns");
         assert!(list.fetch(&http, now + 3000, &mut two).await.unwrap().is_some());
-        assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), asked);
+        assert_eq!(world.lock().unwrap().asked("drops/campaigns"), asked);
         list.fetch(&http, now + 3601, &mut one).await.unwrap();
-        assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), asked + 1);
+        assert_eq!(world.lock().unwrap().asked("drops/campaigns"), asked + 1);
     }
 
     #[tokio::test]

@@ -216,7 +216,7 @@ mod tests {
             let state = until(&crew, id, |s| s["current"]["channel"] == "rust_one").await;
             assert_eq!((state["seat"].as_u64(), state["account"]["login"].as_str()), (Some(id.into()), Some(login)));
         }
-        assert_eq!(world.lock().unwrap().asked("dropsalerts"), 1);
+        assert_eq!(world.lock().unwrap().asked("twitch-alerts"), 1);
         crew.tell(2, Command::Pause).await.unwrap().unwrap();
         until(&crew, 2, |s| s["paused"] == true).await;
         assert_eq!(until(&crew, 1, |_| true).await["paused"], false);
