@@ -1,0 +1,87 @@
+name: Release
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The new version, for example 0.1.2
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.raise.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: raise
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "A version looks like 0.1.2"
+          last=$(git tag -l 'v*' | tr -d v | sort -V | tail -n 1)
+          [ "$VERSION" != "$last" ] || fail "$VERSION is already released"
+          [ "$(printf '%s\n' "$last" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ] || fail "The last release is already $last"
+          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"dropster\"$/{n;s/.*/version = \"$VERSION\"/}" Cargo.lock
+          cargo metadata --locked --format-version 1 > /dev/null
+          if ! git diff --quiet; then
+            git config user.name "$GITHUB_ACTOR"
+            git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+            git commit -qam "Version $VERSION"
+            git push -q origin HEAD:main
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ inputs.version }}
+      commit: ${{ needs.version.outputs.commit }}
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  release:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+        run: |
+          last=$(git describe --tags --abbrev=0)
+          {
+            git log --no-merges --format='- %s' "$last..$COMMIT" -- src web Cargo.lock Dockerfile unraid | grep -vxF -e "- Version $VERSION" || true
+            echo
+            echo "How to install or update it is in the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme)."
+          } > notes.md
+          gh release create "v$VERSION" --target "$COMMIT" --title "Dropster $VERSION" --notes-file notes.md

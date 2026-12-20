@@ -3,9 +3,19 @@ name: Packages
 on:
   push:
     branches: [main]
-    tags: ['v*']
-    paths: ['.github/workflows/packages.yml', 'Cargo.*', 'Dockerfile', 'LICENSE', 'THIRD_PARTY.md', 'src/**', 'tests/**', 'web/**']
+    paths: ['.github/workflows/ci.yml', '.github/workflows/packages.yml', 'Cargo.*', 'Dockerfile', 'LICENSE', 'THIRD_PARTY.md', 'src/**', 'tests/**', 'web/**']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -15,18 +25,13 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.100 --profile minimal
-      - run: cargo +1.100 test --locked
+    uses: ./.github/workflows/ci.yml
+    with:
+      commit: ${{ inputs.commit }}
 
   package:
     needs: test
-    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -35,22 +40,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Choose the tags
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          tags=nightly
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version=${GITHUB_REF_NAME#v}
-            grep -qxF "version = \"$version\"" Cargo.toml
-            tags="latest $version"
-          fi
-          echo "TAGS=$tags" >> "$GITHUB_ENV"
+          echo "TAGS=nightly${VERSION:+ $VERSION latest}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Build
         run: |
           docker build -t dropster \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
             --label org.opencontainers.image.licenses=AGPL-3.0-only \
             --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
       - name: Publish

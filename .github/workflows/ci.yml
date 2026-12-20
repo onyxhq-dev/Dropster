@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100 --profile minimal --component clippy,rustfmt
+      - run: cargo +1.100 fmt --check
+      - run: cargo +1.100 clippy --all-targets --locked -- -D warnings
+      - run: cargo +1.100 test --locked
+      - run: for file in web/*.js; do node --check "$file"; done
