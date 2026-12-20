@@ -147,3 +147,5 @@ Replace the folder with the new version and run `docker build -t dropster .` aga
 To [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [twitch-miner](https://github.com/SunkwiBOT/twitch-miner) for showing how Twitch drops work. Their licenses and the one of the font are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Dropster is not affiliated with Twitch. Use it at your own risk. Games and pictures on the screenshots belong to their owners, the account on them is made up.
+
+AI was used in this project.
