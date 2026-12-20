@@ -1,8 +1,33 @@
-# Dropster
+<p align="center"><img src="web/icon.svg" width="120" alt=""></p>
 
-Earns Twitch drops for the games you have linked and the rewards of Twitch events, and claims them. The campaign that ends first goes first, or you pick the games yourself. One small Rust program with its own web page, made for a home server. It never downloads video.
+<h1 align="center">Dropster</h1>
 
-Not affiliated with Twitch. Use it at your own risk.
+<p align="center">Watches Twitch streams for you and collects the drops.<br>One tiny container with its own web page. No browser, no video.</p>
+
+<p align="center">
+  <a href="#install-on-unraid">Unraid</a> |
+  <a href="#install-anywhere-else">Docker</a> |
+  <a href="#move-from-twitchdropsminer">Move from TwitchDropsMiner</a> |
+  <a href="#messages">Messages</a> |
+  <a href="#widget">Widget</a>
+</p>
+
+![The Mining page with the current drop, the channels and the games that come next](.github/mining.webp)
+
+## What it does
+
+- **Works by itself.** Sign in with a code, link your games on Twitch, done. It finds a live channel, earns the drop, claims it and takes the next one.
+- **Stays small.** Written in Rust from scratch: an image of 7 MB, about 12 MB of memory and almost no CPU. It never downloads video.
+- **Shows the plan.** See what gets mined when, and which drops won't finish in time.
+- **Takes more than drops.** Twitch events and badges, bonus chests with channel points, and all your reward codes in one list.
+- **Tells you.** Messages to your phone or Discord, and a widget for your dashboard.
+- **Several accounts** at the same time, each with its own games and mode.
+- **Looks good everywhere.** Pure black or white, on the desktop and on the phone, in English, German, French and Spanish.
+
+| | |
+|---|---|
+| ![All campaigns with their rewards](.github/campaigns.webp) | ![The plan for the next hours](.github/plan.webp) |
+| ![Drops, hours and channel points per week](.github/statistics.webp) | ![The white version of the page](.github/light.webp) |
 
 ## Install on Unraid
 
@@ -25,10 +50,6 @@ docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=
 ```
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network.
-
-## Update
-
-Replace the folder with the new version and run `docker build -t dropster .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
 
 ## Move from TwitchDropsMiner
 
@@ -83,6 +104,10 @@ Settings, General shows an address with its own key that gives the current drop 
 
 In Home Assistant the same address works as a `rest` sensor.
 
+## Update
+
+Replace the folder with the new version and run `docker build -t dropster .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
+
 ## Good to know
 
 - Click your name at the bottom of the side bar to add more Twitch accounts, to change between them or to sign out. On a phone this is under Settings, Accounts. Every account mines at the same time, with its own games and mode.
@@ -91,3 +116,9 @@ In Home Assistant the same address works as a `rest` sensor.
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
 - Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it. More accounts are in `accounts`, one folder each.
 - Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.
+
+## Thanks
+
+To [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [twitch-miner](https://github.com/SunkwiBOT/twitch-miner) for showing how Twitch drops work. Their licenses and the one of the font are in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Dropster is not affiliated with Twitch. Use it at your own risk. Games and pictures on the screenshots belong to their owners, the account on them is made up.
