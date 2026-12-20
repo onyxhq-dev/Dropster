@@ -51,7 +51,7 @@ jobs:
           docker build -t dropster \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label org.opencontainers.image.revision="$GITHUB_SHA" \
-            --label org.opencontainers.image.licenses=GPL-3.0-only \
+            --label org.opencontainers.image.licenses=AGPL-3.0-only \
             --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
       - name: Publish
         env:

@@ -152,7 +152,7 @@ On Unraid, open the Docker page, click Check for Updates and then apply the upda
 
 ## License
 
-Copyright (C) 2026 onyxhq-dev. Dropster is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it. If you pass on a changed version, it has to stay under the same license, with its source code. It comes without any warranty.
+Copyright (C) 2026 onyxhq-dev. Dropster is free software under the [GNU Affero General Public License, version 3](LICENSE). You may use, change and share it. If you pass on a changed version or let others use it over a network, it has to stay under the same license, and everybody who uses it must be able to get its source code. It comes without any warranty.
 
 ## Thanks
 

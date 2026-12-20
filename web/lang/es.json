@@ -158,6 +158,8 @@
   "Dropster {}. This browser stays signed in for 30 days.": "Dropster {}. Este navegador mantiene la sesión 30 días.",
   "The saved data is encrypted with DATA_KEY.": "Los datos guardados están cifrados con DATA_KEY.",
   "The saved data is not encrypted. To turn it on, set DATA_KEY to a long random text in the settings of the container.": "Los datos guardados no están cifrados. Para cifrarlos, pon un texto largo y aleatorio en DATA_KEY, en los ajustes del contenedor.",
+  "Dropster is free software under the AGPL 3.0 license, without any warranty.": "Dropster es software libre bajo la licencia AGPL 3.0, sin ninguna garantía.",
+  "Source code": "Código fuente",
   "Lock this browser": "Bloquear este navegador",
   "Next {}": "Próx. {}",
   "Not signed in": "Sin sesión",

@@ -1144,10 +1144,11 @@ function generalPart() {
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
       h('p', { class: 'dim' }, t('Dropster {}. This browser stays signed in for 30 days.', S.version)),
       h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, set DATA_KEY to a long random text in the settings of the container.')),
+      h('p', { class: 'dim' }, t('Dropster is free software under the AGPL 3.0 license, without any warranty.')),
       h('div', { class: 'acts' }, button(t('Lock this browser'), async () => {
         await ask('/api/close', '').catch(e => toast(e.message));
         location.reload();
-      }, 'act low'))),
+      }, 'act low'), link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
   ];
 }
 
