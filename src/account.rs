@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::http::Http;
-use crate::vault::Vault;
+use crate::vault::{Vault, erase};
 
 pub const TV: &str = "ue6666qo983tsx6so1t0vnawi233wa";
 pub const ANDROID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
@@ -60,10 +60,7 @@ pub fn load(vault: &Vault, dir: &Path) -> Result<Option<Account>> {
 }
 
 pub fn forget(dir: &Path) -> Result<()> {
-    match fs::remove_file(dir.join(FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+    erase(dir, FILE)
 }
 
 impl Account {
@@ -209,6 +206,19 @@ pub(crate) mod tests {
         assert!(dir.join("config/account.json.broken").exists());
         sample().save(&vault, &dir).unwrap();
         assert_eq!(load(&vault, &dir).unwrap().unwrap().login, "someone");
+    }
+
+    #[test]
+    fn signing_out_also_removes_the_login_of_an_older_version() {
+        for key in [None, Some(KEY)] {
+            let dir = temp_dir();
+            sample().save(&Vault::open(&dir, key), &dir).unwrap();
+            fs::write(dir.join("account.json"), serde_json::to_vec(&sample()).unwrap()).unwrap();
+            assert_eq!(Vault::open(&dir, key).stays, ["account.json"]);
+            forget(&dir).unwrap();
+            forget(&dir).unwrap();
+            assert!(load(&Vault::open(&dir, key), &dir).unwrap().is_none() && files(&dir).is_empty());
+        }
     }
 
     #[test]

@@ -291,7 +291,7 @@ impl App {
         let (vault, removes) = (&self.web.crew.vault, given.new.is_empty() && matches!(door.mode, Mode::Page(_)));
         let path = vault.root.join(SAVED);
         let saved = if removes {
-            vault.remove(&path).map(|()| None)
+            vault.remove(SAVED).map(|()| None)
         } else if given.new.chars().count() < SHORTEST {
             return (StatusCode::CONFLICT, format!("The password needs at least {SHORTEST} characters"))
                 .into_response();
@@ -956,6 +956,16 @@ mod tests {
         std::fs::remove_dir(&file).unwrap();
         std::fs::write(&file, saved).unwrap();
         assert!(page(&dir, None).await.signed_in(&cookie).await);
+    }
+
+    #[tokio::test]
+    async fn a_removed_password_does_not_come_back_from_an_older_file() {
+        let dir = temp_dir();
+        let p = page(&dir, None).await;
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        std::fs::copy(dir.join(SAVED), dir.join("password.hash")).unwrap();
+        assert_eq!(p.change(&cookie, json!({"old": "the first one", "new": ""})).await.status(), 200);
+        assert_eq!(page(&dir, None).await.hello("").await["password"], "none");
     }
 
     #[tokio::test]

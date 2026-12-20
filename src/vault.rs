@@ -56,6 +56,16 @@ fn before(folder: &Path, name: &str) -> PathBuf {
     folder.join(Path::new(name).file_name().unwrap_or_default())
 }
 
+pub fn erase(folder: &Path, name: &str) -> Result<()> {
+    for path in [before(folder, name), folder.join(name)] {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -269,12 +279,9 @@ impl Vault {
         }
     }
 
-    pub fn remove(&self, path: &Path) -> Result<()> {
+    pub fn remove(&self, name: &str) -> Result<()> {
         self.usable()?;
-        match fs::remove_file(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            done => Ok(done?),
-        }
+        erase(&self.root, name)
     }
 }
 
@@ -344,8 +351,8 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"{}");
         assert_eq!(vault.read(&file).unwrap().unwrap(), b"{}");
         assert!(vault.read(&dir.join("logs/stats.json")).unwrap().is_none());
-        vault.remove(&file).unwrap();
-        vault.remove(&file).unwrap();
+        vault.remove("config/settings.json").unwrap();
+        vault.remove("config/settings.json").unwrap();
         assert!(!file.exists());
     }
 
@@ -368,7 +375,7 @@ pub(crate) mod tests {
             assert!(closed.contains(text) && !closed.contains(key.unwrap_or(KEY)), "{closed}");
             assert!(vault.read(&file).is_err() && vault.write(&file, b"new").is_err());
             assert!(vault.write(&dir.join("config/settings.json"), b"new").is_err());
-            assert!(vault.remove(&file).is_err());
+            assert!(vault.remove("accounts/2/config/account.json").is_err());
             assert_eq!(files(&dir), saved);
         }
         assert_eq!(Vault::open(&dir, Some(KEY)).read(&file).unwrap().unwrap(), b"the login");
