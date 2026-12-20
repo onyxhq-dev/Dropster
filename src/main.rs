@@ -1,10 +1,10 @@
 use std::process::ExitCode;
 
-use drop_miner::account::data_dir;
-use drop_miner::crew::Crew;
-use drop_miner::error::{Error, Result};
-use drop_miner::http::Http;
-use drop_miner::web::{Web, router};
+use dropster::account::data_dir;
+use dropster::crew::Crew;
+use dropster::error::{Error, Result};
+use dropster::http::Http;
+use dropster::web::{Web, router};
 use tokio::net::TcpListener;
 
 #[tokio::main(flavor = "current_thread")]
@@ -13,7 +13,7 @@ async fn main() -> ExitCode {
     let done = match std::env::args().nth(1).as_deref() {
         None => run(port).await,
         Some("health") => health(port).await,
-        Some(_) => Err(Error::User("usage: drop-miner, or drop-miner health".into())),
+        Some(_) => Err(Error::User("usage: dropster, or dropster health".into())),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -33,7 +33,7 @@ async fn run(port: u16) -> Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
-    println!("Drop Miner {} is on port {port}", env!("CARGO_PKG_VERSION"));
+    println!("Dropster {} is on port {port}", env!("CARGO_PKG_VERSION"));
     if mines {
         crew.start()?;
     } else {

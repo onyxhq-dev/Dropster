@@ -236,7 +236,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "drop-miner"
+name = "dropster"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",

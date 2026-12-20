@@ -46,7 +46,7 @@ impl Letters {
                 let body = json!({"embeds": [{"description": text, "thumbnail": picture}]}).to_string();
                 return request.header("content-type", "application/json").body(body);
             }
-            let request = request.header("title", "Drop Miner").body(text.to_owned());
+            let request = request.header("title", "Dropster").body(text.to_owned());
             if image.is_empty() { request } else { request.header("icon", image) }
         });
         match answer.await {

@@ -80,7 +80,7 @@ async function change(id) {
   try {
     if (!(await speak(id))) return;
   } catch {
-    return toast('No connection to Drop Miner');
+    return toast('No connection to Dropster');
   }
   localStorage.setItem('lang', id);
   delete found.error;
@@ -285,7 +285,7 @@ async function ask(address, body, type = 'application/json') {
   try {
     answer = await fetch(address, { method: 'POST', headers: { 'content-type': type }, body });
   } catch {
-    throw new Error('No connection to Drop Miner');
+    throw new Error('No connection to Dropster');
   }
   if (answer.status === 401) location.reload();
   const text = await answer.text();
@@ -338,7 +338,7 @@ function hero() {
   if (!S.account) {
     return [
       h('h1', {}, S.signed_out ? t('Sign in again') : t('Sign in with Twitch')),
-      h('p', { class: 'lead' }, S.signed_out ? said(S.signed_out) : t('You confirm a code on Twitch. Drop Miner never sees your password.')),
+      h('p', { class: 'lead' }, S.signed_out ? said(S.signed_out) : t('You confirm a code on Twitch. Dropster never sees your password.')),
       problem,
       h('div', { class: 'acts' }, button(t('Get a code'), () => tell({ do: 'sign_in' })),
         h('a', { class: 'act low', href: '/settings/accounts' }, t('Move from TwitchDropsMiner'))),
@@ -1098,7 +1098,7 @@ async function saveCopy() {
   const copy = await fetchList('backup');
   if (!copy) return;
   const address = URL.createObjectURL(new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' }));
-  h('a', { href: address, download: 'drop-miner.json' }).click();
+  h('a', { href: address, download: 'dropster.json' }).click();
   setTimeout(() => URL.revokeObjectURL(address), 10000);
 }
 
@@ -1107,7 +1107,7 @@ function readCopy() {
   input.addEventListener('change', async () => {
     let json = null;
     try { json = JSON.parse(await input.files[0].text()); } catch {}
-    if (json === null) return toast('This is not a backup of Drop Miner');
+    if (json === null) return toast('This is not a backup of Dropster');
     if (confirm(t('Replace the games and settings of this account with the ones from the file?'))) tell({ do: 'restore', copy: json });
   });
   input.click();
@@ -1139,7 +1139,7 @@ function generalPart() {
       h('p', { class: 'dim' }, t('Homepage, Home Assistant and others can read the current drop and the time left from this address. It only shows that, nothing can be changed with it.')),
       h('div', { class: 'ask' }, h('input', { type: 'text', readonly: true, value: widget, 'aria-label': t('Address of the widget'), onfocus: e => e.currentTarget.select() }), button(t('Copy'), () => copy(widget), 'act low', 'widget'))),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
-      h('p', { class: 'dim' }, t('Drop Miner {}. This browser stays signed in for 30 days.', S.version)),
+      h('p', { class: 'dim' }, t('Dropster {}. This browser stays signed in for 30 days.', S.version)),
       h('div', { class: 'acts' }, button(t('Lock this browser'), async () => {
         await ask('/api/close', '').catch(e => toast(e.message));
         location.reload();
@@ -1275,7 +1275,7 @@ function tick() {
 function gate(passwordSet) {
   $('app').hidden = true;
   $('gate').hidden = false;
-  const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Drop Miner'));
+  const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Dropster'));
   if (!passwordSet) {
     $('gate').replaceChildren(brand, h('h1', {}, t('Set a password first')),
       h('p', {}, t('On Unraid, click the container, choose Edit, fill in Password and press Apply. Then open this page again. Nothing is mined until then.')));
@@ -1292,7 +1292,7 @@ function gate(passwordSet) {
       bad.textContent = said(await answer.text());
       input.select();
     } catch {
-      bad.textContent = said('No connection to Drop Miner');
+      bad.textContent = said('No connection to Dropster');
     }
   };
   $('gate').replaceChildren(brand, h('h1', {}, t('Enter your password')),

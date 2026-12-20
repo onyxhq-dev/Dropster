@@ -23,7 +23,7 @@ use crate::error::Result;
 use crate::import::token_from_cookies;
 use crate::miner::Command;
 
-const COOKIE: &str = "drop_miner";
+const COOKIE: &str = "dropster";
 const WIDGET: &str = "widget";
 const DAYS: i64 = 30;
 const KEY: &str = "session.key";
@@ -448,7 +448,7 @@ mod tests {
                 texts.extend(piece.0.split_once(name).map(|(_, t)| t.split('"').next().unwrap().to_owned()));
             }
         }
-        texts.retain(|t| !t.is_empty() && t != "Drop Miner");
+        texts.retain(|t| !t.is_empty() && t != "Dropster");
         texts
     }
 
@@ -567,8 +567,8 @@ mod tests {
         let cookie = p.cookie("one").await;
         assert!(p.signed_in(&format!("other=1; {cookie}")).await);
         let (head, tag) = cookie.split_once('.').unwrap();
-        let later = format!("drop_miner={}.{tag}", now() + 99_999_999);
-        for bad in [head.to_owned(), format!("{head}."), format!("{head}.00"), later, "drop_miner=".into()] {
+        let later = format!("dropster={}.{tag}", now() + 99_999_999);
+        for bad in [head.to_owned(), format!("{head}."), format!("{head}.00"), later, "dropster=".into()] {
             assert!(!p.signed_in(&bad).await, "{bad}");
         }
         let door = Door::new(&temp_dir(), "one").unwrap();
@@ -669,7 +669,7 @@ mod tests {
         };
         assert!(hello(String::new()).await.is_null());
         let key = hello(cookie.clone()).await.as_str().unwrap().to_owned();
-        assert!(!p.signed_in(&format!("drop_miner={key}")).await);
+        assert!(!p.signed_in(&format!("dropster={key}")).await);
         let other = if key.starts_with('0') { "1" } else { "0" };
         for bad in ["", "?key=", "?key=00", &format!("?key={other}{}", &key[1..]), &format!("?key={}", &key[..62])] {
             assert_eq!(p.get(&format!("/api/widget/1{bad}")).send().await.unwrap().status(), 401, "{bad}");

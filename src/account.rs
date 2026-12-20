@@ -198,7 +198,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("drop-miner-test-{}", new_device_id()));
+        let dir = std::env::temp_dir().join(format!("dropster-test-{}", new_device_id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

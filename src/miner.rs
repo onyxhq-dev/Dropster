@@ -1373,7 +1373,7 @@ impl Miner {
             }
             Command::TestMessage => {
                 let letters = self.store.settings.letters.clone().ok_or("Save an address first")?;
-                let text = words(&letters.lang, "Messages from Drop Miner arrive here");
+                let text = words(&letters.lang, "Messages from Dropster arrive here");
                 return match letters.send(&self.http, &text, "").await {
                     Ok(()) => Ok("Message sent".into()),
                     Err(Error::Net(why)) => Err(why),
@@ -1439,7 +1439,7 @@ impl Miner {
     }
 
     fn restore(&mut self, now: i64, copy: Value) -> std::result::Result<(), String> {
-        let wrong = || "This is not a backup of Drop Miner".to_owned();
+        let wrong = || "This is not a backup of Dropster".to_owned();
         if !copy["games"].is_array() {
             return Err(wrong());
         }

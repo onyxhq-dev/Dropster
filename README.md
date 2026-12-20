@@ -1,4 +1,4 @@
-# Drop Miner
+# Dropster
 
 Earns Twitch drops for the games you have linked and the rewards of Twitch events, and claims them. The campaign that ends first goes first, or you pick the games yourself. One small Rust program with its own web page, made for a home server. It never downloads video.
 
@@ -10,25 +10,25 @@ Put this folder on the server, open the terminal and run:
 
 ```sh
 cd /path/to/this/folder
-docker build -t drop-miner .
-cp unraid/drop-miner.xml /boot/config/plugins/dockerMan/templates-user/my-drop-miner.xml
-mkdir -p /mnt/user/appdata/drop-miner && chown 99:100 /mnt/user/appdata/drop-miner
+docker build -t dropster .
+cp unraid/dropster.xml /boot/config/plugins/dockerMan/templates-user/my-dropster.xml
+mkdir -p /mnt/user/appdata/dropster && chown 99:100 /mnt/user/appdata/dropster
 ```
 
-Then on the Docker page: Add Container, choose the template `drop-miner`, fill in a password, Apply. Click the icon and choose WebUI.
+Then on the Docker page: Add Container, choose the template `dropster`, fill in a password, Apply. Click the icon and choose WebUI.
 
 ## Install anywhere else
 
 ```sh
-docker build -t drop-miner .
-docker run -d --name drop-miner --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-one -v drop-miner:/data drop-miner
+docker build -t dropster .
+docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-one -v dropster:/data dropster
 ```
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network.
 
 ## Update
 
-Replace the folder with the new version and run `docker build -t drop-miner .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
+Replace the folder with the new version and run `docker build -t dropster .` again. On Unraid, click the icon, choose Edit and press Apply. Elsewhere, remove the container and run it again. Login and games stay.
 
 ## Move from TwitchDropsMiner
 
@@ -46,8 +46,8 @@ Linked means the game account is connected to Twitch. Badges and emotes need no 
 
 ## Events and what comes next
 
-- Events are rewards of Twitch itself, like chat badges or codes. Many want a few minutes a day on several days. Drop Miner watches the minutes of one day, claims them and goes on when the next day opens.
-- Some badges only count while you wear an earlier one in chat. The page names it. Drop Miner never changes the badge you wear.
+- Events are rewards of Twitch itself, like chat badges or codes. Many want a few minutes a day on several days. Dropster watches the minutes of one day, claims them and goes on when the next day opens.
+- Some badges only count while you wear an earlier one in chat. The page names it. Dropster never changes the badge you wear.
 - Campaigns, Coming soon shows what is announced and when it starts.
 
 The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api). If its service is down for an hour, its copy on GitHub is used.
@@ -70,7 +70,7 @@ Under Settings, Messages you enter one address: a Discord webhook, or `https://n
 Settings, General shows an address with its own key that gives the current drop as JSON: `status`, `game`, `drop`, `channel`, `image`, `percent`, `minutes_left`, `time_left` and `next`, the number of games waiting. For [Homepage](https://gethomepage.dev):
 
 ```yaml
-- Drop Miner:
+- Dropster:
     widget:
       type: customapi
       url: http://your-server:8477/api/widget/1?key=your-key

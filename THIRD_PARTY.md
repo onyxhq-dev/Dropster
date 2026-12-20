@@ -1,6 +1,6 @@
 # Third party notices
 
-Drop Miner is written from scratch. The Twitch operation hashes and the rules for recognizing finished drops come from studying the two projects below.
+Dropster is written from scratch. The Twitch operation hashes and the rules for recognizing finished drops come from studying the two projects below.
 
 ## DevilXD/TwitchDropsMiner
 
