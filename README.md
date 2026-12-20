@@ -27,10 +27,19 @@
 - **Several accounts** at the same time, each with its own games and mode.
 - **Looks good everywhere.** Pure black or white, on the desktop and on the phone, in English, German, French and Spanish.
 
-| | |
-|---|---|
-| ![All campaigns with their rewards](.github/campaigns.webp) | ![The plan for the next hours](.github/plan.webp) |
-| ![Drops, hours and channel points per week](.github/statistics.webp) | ![The white version of the page](.github/light.webp) |
+<p align="center">
+  <img src=".github/campaigns.webp" width="49%" alt="All campaigns with their rewards">
+  <img src=".github/plan.webp" width="49%" alt="The plan for the next hours">
+  <img src=".github/statistics.webp" width="49%" alt="Drops, hours and channel points per week">
+  <img src=".github/light.webp" width="49%" alt="The white version of the page">
+</p>
+
+<p align="center">
+  <img src=".github/phone-mining.webp" width="24%" alt="The Mining page on the phone">
+  <img src=".github/phone-campaigns.webp" width="24%" alt="The campaigns on the phone">
+  <img src=".github/phone-plan.webp" width="24%" alt="The plan on the phone">
+  <img src=".github/phone-statistics.webp" width="24%" alt="The statistics on the phone">
+</p>
 
 ## Install on Unraid
 
