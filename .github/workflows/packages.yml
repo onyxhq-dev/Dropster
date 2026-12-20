@@ -62,3 +62,14 @@ jobs:
             docker tag dropster "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
+      - name: Publish on Docker Hub
+        if: vars.DOCKERHUB_USERNAME != ''
+        env:
+          NAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login -u "$NAME" --password-stdin
+          for tag in $TAGS; do
+            docker tag dropster "$NAME/dropster:$tag"
+            docker push "$NAME/dropster:$tag"
+          done
