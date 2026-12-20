@@ -2,10 +2,12 @@ pub mod account;
 pub mod campaign;
 pub mod crew;
 pub mod error;
+pub mod event;
 #[cfg(test)]
 mod fake;
 pub mod http;
 pub mod import;
+pub mod letter;
 pub mod miner;
 pub mod progress;
 pub mod store;

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::hmac;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as Part, Request as HttpRequest, State};
+use axum::extract::{DefaultBodyLimit, Path as Part, RawQuery, Request as HttpRequest, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -24,6 +24,7 @@ use crate::import::token_from_cookies;
 use crate::miner::Command;
 
 const COOKIE: &str = "drop_miner";
+const WIDGET: &str = "widget";
 const DAYS: i64 = 30;
 const KEY: &str = "session.key";
 const FREE_TRIES: u32 = 5;
@@ -47,7 +48,8 @@ const FILES: [(&str, &str, &[u8]); 10] = [
     ("/lang/fr.json", "application/json", include_bytes!("../web/lang/fr.json")),
 ];
 
-const PAGES: [&str; 5] = ["/mining", "/campaigns", "/activity", "/settings", "/settings/{part}"];
+const PAGES: [&str; 7] =
+    ["/mining", "/mining/{part}", "/campaigns", "/activity", "/activity/{part}", "/settings", "/settings/{part}"];
 
 pub struct Web {
     pub password: Option<String>,
@@ -103,21 +105,25 @@ impl Door {
         Opened::Wrong
     }
 
+    fn sign(&self, text: &str) -> String {
+        hmac::sign(&self.key, text.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn signed(&self, text: &str, hex: &str) -> bool {
+        let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+        let tag: Option<Vec<u8>> = hex.as_bytes().chunks(2).map(byte).collect();
+        tag.is_some_and(|tag| hmac::verify(&self.key, text.as_bytes(), &tag).is_ok())
+    }
+
     fn cookie(&self, now: i64) -> String {
         let ends = (now + DAYS * 86400).to_string();
-        let tag = hmac::sign(&self.key, ends.as_bytes());
-        let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        format!("{ends}.{hex}")
+        format!("{ends}.{}", self.sign(&ends))
     }
 
     fn knows(&self, cookie: &str, now: i64) -> bool {
-        let Some((ends, hex)) = cookie.split_once('.') else {
-            return false;
-        };
-        let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
-        let tag: Option<Vec<u8>> = hex.as_bytes().chunks(2).map(byte).collect();
-        tag.is_some_and(|tag| hmac::verify(&self.key, ends.as_bytes(), &tag).is_ok())
-            && ends.parse::<i64>().is_ok_and(|ends| now < ends)
+        cookie
+            .split_once('.')
+            .is_some_and(|(ends, hex)| self.signed(ends, hex) && ends.parse::<i64>().is_ok_and(|ends| now < ends))
     }
 }
 
@@ -155,6 +161,7 @@ pub fn router(web: Web, dir: &Path) -> Result<Router> {
     let mut router = Router::new()
         .route("/api/hello", get(hello))
         .route("/api/open", post(open))
+        .route("/api/widget/{seat}", get(widget))
         .route("/health", get(health))
         .merge(inside);
     let (_, kind, body) = FILES[0];
@@ -195,10 +202,43 @@ async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) ->
 }
 
 async fn hello(State(app): Shared, headers: HeaderMap) -> Json<Value> {
+    let signed_in = app.signed_in(&headers);
     Json(json!({
-        "password_set": app.door.is_some(), "signed_in": app.signed_in(&headers),
-        "now": now(), "version": VERSION, "build": app.build,
+        "password_set": app.door.is_some(), "signed_in": signed_in, "now": now(), "version": VERSION, "build": app.build,
+        "widget": app.door.as_ref().filter(|_| signed_in).map(|door| door.sign(WIDGET)),
     }))
+}
+
+async fn widget(State(app): Shared, Part(seat): Part<u32>, RawQuery(query): RawQuery) -> Response {
+    let key =
+        query.as_deref().and_then(|q| q.split('&').find_map(|part| part.strip_prefix("key="))).unwrap_or_default();
+    if !app.door.as_ref().is_some_and(|door| door.signed(WIDGET, key)) {
+        return (StatusCode::UNAUTHORIZED, "Copy the address from the settings again").into_response();
+    }
+    let state = app.web.crew.state(seat).map(|state| state.borrow().clone()).unwrap_or_default();
+    let text = app.web.crew.people.borrow().get(&seat).map(|p| p.text.clone());
+    let state: Value = serde_json::from_str(&state).unwrap_or_default();
+    let state = if state["seat"] == seat { state } else { Value::Null };
+    Json(summary(&state, text, now())).into_response()
+}
+
+fn summary(state: &Value, status: Option<String>, now: i64) -> Value {
+    let find = |list: &Value, id: &Value| list.as_array()?.iter().find(|one| one["id"] == *id).cloned();
+    let current = &state["current"];
+    let campaign = find(&state["campaigns"], &current["campaign"]).unwrap_or_default();
+    let drop = find(&campaign["drops"], &current["drop"]).unwrap_or_default();
+    let number = |value: &Value| value.as_i64().unwrap_or(0);
+    let sign = current["confirmed"].as_i64().unwrap_or(number(&current["since"]));
+    let ahead = (now.min(sign + 180) - number(&current["from"])).max(0);
+    let minutes = ((number(&drop["need"]) * 60 - ahead).max(0) + 59) / 60;
+    let percent = (number(&drop["minutes"]) * 60 + ahead) * 100 / (number(&drop["required"]).max(1) * 60);
+    let time = if minutes < 60 { format!("{minutes} min") } else { format!("{} h {} min", minutes / 60, minutes % 60) };
+    let running = !drop.is_null();
+    json!({
+        "status": status, "game": campaign["game"], "drop": drop["name"], "channel": current["channel"], "image": drop["image"],
+        "percent": running.then_some(percent.min(100)), "minutes_left": running.then_some(minutes),
+        "time_left": running.then_some(time), "next": state["queue"].as_array().map_or(0, Vec::len),
+    })
 }
 
 #[derive(Deserialize)]
@@ -396,8 +436,8 @@ mod tests {
                 texts.extend(quoted(first_part(&script[i + 2..])));
             }
         }
-        for list in ["const MODES = [", "const PARTS = [", "const FILTERS = ["] {
-            let start = script.find(list).unwrap();
+        for name in ["MODES", "PARTS", "VIEWS", "ABOUT", "CHARTS", "FILTERS"] {
+            let start = script.find(&format!("const {name} = [")).unwrap();
             let end = start + script[start..].find("];").unwrap();
             texts.extend(quoted(&script[start..end]).into_iter().filter(|t| t.starts_with(char::is_uppercase)));
         }
@@ -442,7 +482,16 @@ mod tests {
     #[tokio::test]
     async fn every_page_has_its_own_address() {
         let page = page(&temp_dir(), Some("right")).await;
-        for path in ["/", "/mining", "/campaigns", "/activity", "/settings", "/settings/accounts"] {
+        for path in [
+            "/",
+            "/mining",
+            "/mining/plan",
+            "/campaigns",
+            "/activity",
+            "/activity/codes",
+            "/settings",
+            "/settings/accounts",
+        ] {
             let answer = page.client.get(format!("{}{path}", page.at)).send().await.unwrap();
             assert_eq!(answer.status(), 200, "{path}");
             assert_eq!(answer.text().await.unwrap(), include_str!("../web/index.html"), "{path}");
@@ -608,6 +657,46 @@ mod tests {
             assert_eq!(std::str::from_utf8(&chunk).unwrap(), format!("data: {text}\n\n"));
         }
         assert_eq!(p.state.receiver_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_widget_has_its_own_key_and_shows_the_current_drop() {
+        let p = page(&temp_dir(), Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let hello = |cookie: String| async {
+            let text = p.get("/api/hello").header("cookie", cookie).send().await.unwrap().text().await.unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()["widget"].clone()
+        };
+        assert!(hello(String::new()).await.is_null());
+        let key = hello(cookie.clone()).await.as_str().unwrap().to_owned();
+        assert!(!p.signed_in(&format!("drop_miner={key}")).await);
+        let other = if key.starts_with('0') { "1" } else { "0" };
+        for bad in ["", "?key=", "?key=00", &format!("?key={other}{}", &key[1..]), &format!("?key={}", &key[..62])] {
+            assert_eq!(p.get(&format!("/api/widget/1{bad}")).send().await.unwrap().status(), 401, "{bad}");
+        }
+        assert_eq!(p.get("/api/widget/1").header("cookie", &cookie).send().await.unwrap().status(), 401);
+        p.crew.people.send_modify(|all| {
+            all.insert(1, Person { text: "Mining Rust".into(), ..Person::default() });
+        });
+        let ask = || async {
+            let answer = p.get(&format!("/api/widget/1?key={key}")).send().await.unwrap();
+            serde_json::from_str::<Value>(&answer.text().await.unwrap()).unwrap()
+        };
+        let nothing = ask().await;
+        assert_eq!((&nothing["status"], &nothing["drop"]), (&json!("Mining Rust"), &Value::Null));
+        let drop = json!({"id": "d", "name": "Skin", "image": "x.png", "required": 200, "minutes": 99, "need": 101});
+        let current = json!({"campaign": "c", "drop": "d", "from": now() - 60, "since": 0, "confirmed": now() - 60, "channel": "one"});
+        let campaigns = json!([{"id": "b"}, {"id": "c", "game": "Rust", "drops": [drop]}]);
+        p.state.send_replace(
+            json!({"seat": 1, "current": current, "campaigns": campaigns, "queue": ["x", "y"]}).to_string(),
+        );
+        assert_eq!(
+            ask().await,
+            json!({"status": "Mining Rust", "game": "Rust", "drop": "Skin", "channel": "one", "image": "x.png",
+                "percent": 50, "minutes_left": 100, "time_left": "1 h 40 min", "next": 2})
+        );
+        let gone = p.get(&format!("/api/widget/2?key={key}")).send().await.unwrap().text().await.unwrap();
+        assert!(!gone.contains("Rust") && !gone.contains("Skin"), "{gone}");
     }
 
     #[tokio::test]

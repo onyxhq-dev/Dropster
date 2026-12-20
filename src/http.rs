@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder};
 use tokio::time::{Instant, sleep_until};
 
@@ -11,6 +12,7 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Http {
     client: Client,
+    strict: Client,
     next: Arc<Mutex<Instant>>,
     #[cfg(test)]
     fake: Option<std::net::SocketAddr>,
@@ -24,13 +26,17 @@ impl Default for Http {
 
 impl Http {
     pub fn new() -> Http {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .pool_idle_timeout(Duration::from_secs(10))
-            .build()
-            .expect("the HTTP client has fixed settings");
+        let with = |policy| {
+            let client = Client::builder().timeout(Duration::from_secs(10)).pool_idle_timeout(Duration::from_secs(10));
+            client.referer(false).redirect(policy).build().expect("the HTTP client has fixed settings")
+        };
+        let keeps = Policy::custom(|to| match to.status().as_u16() {
+            307 | 308 if to.previous().len() < 5 => to.follow(),
+            _ => to.stop(),
+        });
         Http {
-            client,
+            client: with(Policy::default()),
+            strict: with(keeps),
             next: Arc::new(Mutex::new(Instant::now())),
             #[cfg(test)]
             fake: None,
@@ -40,6 +46,10 @@ impl Http {
     #[cfg(test)]
     pub fn fake(at: std::net::SocketAddr) -> Http {
         Http { fake: Some(at), ..Http::new() }
+    }
+
+    pub fn strict(&self) -> Http {
+        Http { client: self.strict.clone(), ..self.clone() }
     }
 
     pub async fn turn(&self, pace: Duration) {

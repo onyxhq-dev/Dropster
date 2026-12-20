@@ -23,6 +23,7 @@
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.500l6 6 6-6"/></symbol>
   <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H5v16h5M9.500 12H20M16 8l4 4-4 4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
   <symbol id="i-remove" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
 </svg>
 
@@ -48,6 +49,11 @@
       <div id="tracks" class="tracks"></div>
       <div id="shelf" class="shelf-box"></div>
     </section>
+    <section id="page-plan" hidden>
+      <h1>Plan</h1>
+      <p class="dim">This is how it goes if nothing changes. Streams can go offline and new campaigns can come in between.</p>
+      <div id="plan" class="both plan"></div>
+    </section>
     <section id="page-campaigns" hidden>
       <h1>Campaigns</h1>
       <div class="head"><div id="filter" class="filter" role="group" aria-label="Linked games"></div><input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"></div>
@@ -55,10 +61,13 @@
     </section>
     <section id="page-activity" hidden>
       <h1>Activity</h1>
-      <div class="both">
+      <div id="views" class="filter tabs" role="group" aria-label="Activity"></div>
+      <div id="view-log" class="both">
         <div id="claimed"></div>
         <div id="events" class="events"></div>
       </div>
+      <div id="view-statistics" class="part statistics" hidden></div>
+      <div id="view-codes" hidden></div>
     </section>
     <section id="page-settings" class="settings" hidden>
       <h1>Settings</h1>
@@ -68,6 +77,7 @@
           <h2 id="modes-title">Modes</h2>
           <div id="modes" class="modes" role="radiogroup" aria-labelledby="modes-title"></div>
         </div>
+        <div id="pause" class="block"></div>
         <div id="list" class="list" hidden>
           <div id="picked" class="block"></div>
           <div class="block">
@@ -76,8 +86,10 @@
             <ul id="add" class="games"></ul>
           </div>
         </div>
-        <div id="pause" class="block"></div>
+        <div id="never" class="block"></div>
+        <div id="streamers" class="block"></div>
       </div>
+      <div id="part-messages" class="part" hidden></div>
       <div id="part-accounts" class="part" hidden></div>
       <div id="part-general" class="part" hidden></div>
     </section>
@@ -85,6 +97,8 @@
 </div>
 <section id="notices" class="notices" popover aria-label="Notifications"></section>
 <section id="people" class="people" popover aria-label="Accounts"></section>
+<dialog id="choice" class="choice" aria-label="Options"></dialog>
+<datalist id="all-games"></datalist>
 <p id="toast" class="toast" role="status"></p>
 </body>
 </html>

@@ -2,14 +2,20 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::account::write_file;
 use crate::error::Result;
+use crate::letter::Letters;
 
 const SETTINGS: &str = "settings.json";
 const ACTIVITY: &str = "activity.json";
+const STATS: &str = "stats.json";
+const DAYS: usize = 400;
 const EVENTS: usize = 200;
 const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
@@ -32,6 +38,92 @@ pub struct Settings {
     pub pick: Option<String>,
     pub paused: bool,
     pub claimed: BTreeMap<String, i64>,
+    pub never: Vec<String>,
+    pub streamers: Vec<String>,
+    pub stars: Vec<String>,
+    pub skip: BTreeMap<String, i64>,
+    pub rest: Option<Rest>,
+    pub awake: i64,
+    pub letters: Option<Letters>,
+    pub told: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rest {
+    pub from: i64,
+    pub to: i64,
+    pub days: Vec<i8>,
+    pub zone: String,
+}
+
+impl Rest {
+    pub fn right(&self) -> bool {
+        let minute = |m: i64| (0..24 * 60).contains(&m);
+        let days = !self.days.is_empty() && self.days.iter().all(|d| (1..=7).contains(d));
+        minute(self.from) && minute(self.to) && days && TimeZone::get(&self.zone).is_ok()
+    }
+
+    pub fn until(&self, now: i64) -> Option<i64> {
+        let mut end = self.pause(now)?;
+        for _ in 0..7 {
+            end = self.pause(end).unwrap_or(end);
+        }
+        Some(end)
+    }
+
+    pub fn after(&self, now: i64, mut seconds: i64, awake: i64) -> i64 {
+        let mut at = now;
+        for _ in 0..400 {
+            at = self.until(at).filter(|until| awake < *until).unwrap_or(at);
+            match self.begins(at) {
+                Some(next) if at + seconds > next => (seconds, at) = (seconds - (next - at), next),
+                _ => break,
+            }
+        }
+        at + seconds
+    }
+
+    fn begins(&self, now: i64) -> Option<i64> {
+        let zone = TimeZone::get(&self.zone).ok()?;
+        let mut day = Timestamp::from_second(now).ok()?.to_zoned_datetime(zone.clone()).date();
+        for _ in 0..9 {
+            let time = day.at((self.from / 60) as i8, (self.from % 60) as i8, 0, 0);
+            let from = time.to_zoned_datetime(zone.clone()).ok()?.timestamp().as_second();
+            if from > now && self.days.contains(&day.weekday().to_monday_one_offset()) {
+                return Some(from);
+            }
+            day = day.tomorrow().ok()?;
+        }
+        None
+    }
+
+    fn pause(&self, now: i64) -> Option<i64> {
+        let zone = TimeZone::get(&self.zone).ok()?;
+        let today = Timestamp::from_second(now).ok()?.to_zoned_datetime(zone.clone()).date();
+        let at = |day: Date, minute: i64| {
+            let time = day.at((minute / 60) as i8, (minute % 60) as i8, 0, 0);
+            Some(time.to_zoned_datetime(zone.clone()).ok()?.timestamp().as_second())
+        };
+        let days = [today.yesterday().ok()?, today].into_iter();
+        days.filter(|d| self.days.contains(&d.weekday().to_monday_one_offset())).find_map(|day| {
+            let last = if self.to > self.from { day } else { day.tomorrow().ok()? };
+            let (from, to) = (at(day, self.from)?, at(last, self.to)?);
+            (from..to).contains(&now).then_some(to)
+        })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    pub days: BTreeMap<String, Day>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Day {
+    pub games: BTreeMap<String, (i64, u32)>,
+    pub points: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -40,6 +132,7 @@ pub enum Kind {
     Claimed,
     Switched,
     Info,
+    News,
     Problem,
 }
 
@@ -57,6 +150,7 @@ pub struct Store {
     pub tag: String,
     pub settings: Settings,
     pub activity: VecDeque<Event>,
+    pub stats: Stats,
 }
 
 impl Store {
@@ -66,6 +160,7 @@ impl Store {
             tag: String::new(),
             settings: read(dir, SETTINGS)?,
             activity: read(dir, ACTIVITY)?,
+            stats: read(dir, STATS)?,
         };
         store.save()?;
         Ok(store)
@@ -75,7 +170,37 @@ impl Store {
         write_file(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
     }
 
+    fn day(&mut self, now: i64) -> &mut Day {
+        let zone = std::env::var("TZ").ok().and_then(|z| TimeZone::get(&z).ok()).unwrap_or(TimeZone::UTC);
+        let date = Timestamp::from_second(now).unwrap_or_default().to_zoned_datetime(zone).date().to_string();
+        if self.stats.days.len() >= DAYS && !self.stats.days.contains_key(&date) {
+            self.stats.days.pop_first();
+        }
+        self.stats.days.entry(date).or_default()
+    }
+
+    pub fn watched(&mut self, now: i64, game: &str, seconds: i64) {
+        self.day(now).games.entry(game.to_owned()).or_default().0 += seconds;
+    }
+
+    pub fn got(&mut self, now: i64, game: &str) {
+        self.day(now).games.entry(game.to_owned()).or_default().1 += 1;
+    }
+
+    pub fn points(&mut self, now: i64, points: i64) {
+        self.day(now).points += points;
+    }
+
+    pub fn save_stats(&self) {
+        let body = serde_json::to_vec(&self.stats).expect("plain texts");
+        if let Err(e) = write_file(&self.dir.join(STATS), &body) {
+            println!("{e}");
+        }
+    }
+
     pub fn note_claim(&mut self, now: i64, name: &str, game: &str, image: &str) {
+        self.got(now, game);
+        self.save_stats();
         self.add(Event {
             at: now,
             kind: Kind::Claimed,
@@ -143,6 +268,44 @@ mod tests {
         assert_eq!(store.settings.mode, Mode::PriorityList);
         assert!(store.settings.paused && store.settings.claimed["drop"] == 5);
         assert_eq!((store.activity[0].at, store.activity[0].text.as_str()), (7, "Got it"));
+    }
+
+    #[test]
+    fn a_schedule_knows_its_days_its_night_and_its_zone() {
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_second();
+        let rest = |from, to, days: &[i8], zone: &str| Rest { from, to, days: days.to_vec(), zone: zone.into() };
+        let day = rest(18 * 60, 23 * 60, &[6, 7], "Europe/Berlin");
+        assert_eq!(day.until(at("2026-12-19T17:30:20Z")), Some(at("2026-12-19T22:00:00Z")));
+        assert_eq!(day.until(at("2026-12-19T16:59:59Z")), None);
+        assert_eq!(day.until(at("2026-12-19T22:00:00Z")), None);
+        assert_eq!(day.until(at("2026-12-18T17:30:00Z")), None);
+        assert_eq!(day.until(at("2026-07-18T16:30:00Z")), Some(at("2026-07-18T21:00:00Z")));
+        let night = rest(22 * 60, 6 * 60, &[5], "UTC");
+        assert_eq!(night.until(at("2026-12-18T23:00:00Z")), Some(at("2026-12-19T06:00:00Z")));
+        assert_eq!(night.until(at("2026-12-19T05:00:00Z")), Some(at("2026-12-19T06:00:00Z")));
+        assert_eq!(night.until(at("2026-12-18T05:00:00Z")), None);
+        let whole = rest(0, 0, &[6], "UTC");
+        assert_eq!(whole.until(at("2026-12-19T00:00:00Z")), Some(at("2026-12-20T00:00:00Z")));
+        assert_eq!(whole.until(at("2026-12-20T00:00:00Z")), None);
+        assert!(day.right() && !rest(0, 1440, &[1], "UTC").right());
+        assert!(!rest(0, 60, &[8], "UTC").right() && !rest(0, 60, &[1], "Mars/Base").right());
+        assert!(!rest(0, 60, &[], "UTC").right());
+    }
+
+    #[test]
+    fn statistics_add_up_by_day_and_game_and_forget_the_oldest() {
+        let dir = temp_dir();
+        let mut store = Store::open(&dir).unwrap();
+        for day in 0..500 {
+            store.watched(day * 86400, "Rust", 20);
+            store.watched(day * 86400 + 60, "Rust", 40);
+        }
+        store.got(499 * 86400, "Rust");
+        store.save_stats();
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.stats.days.len(), 400);
+        let (date, last) = store.stats.days.last_key_value().unwrap();
+        assert_eq!((date.as_str(), last.games["Rust"]), ("1971-05-15", (60, 1)));
     }
 
     #[test]

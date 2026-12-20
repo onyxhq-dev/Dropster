@@ -41,8 +41,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+pub const SLOW: &str = "the answer took too long";
+
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
+        if e.is_timeout() && !e.is_connect() {
+            return Error::Net(SLOW.into());
+        }
         let e = e.without_url();
         let mut inner: &dyn std::error::Error = &e;
         while let Some(next) = inner.source() {

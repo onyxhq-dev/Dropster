@@ -7,6 +7,8 @@ use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 pub const TOKEN: &str = "fake0token0fake0token0fake0tok";
@@ -25,6 +27,7 @@ pub struct Live {
 pub struct Campaign {
     pub id: String,
     pub game: String,
+    pub starts: i64,
     pub ends: i64,
     pub drops_end: Option<i64>,
     pub linked: bool,
@@ -35,7 +38,45 @@ pub struct Campaign {
 }
 
 #[derive(Default)]
+pub struct Event {
+    pub name: String,
+    pub places: Vec<String>,
+    pub ends: i64,
+    pub times: u32,
+    pub after: &'static str,
+    pub minutes: u32,
+    pub grants: u32,
+    pub closes: i64,
+    pub full: bool,
+    pub paid: bool,
+    pub balls: u32,
+}
+
+impl Event {
+    fn group(&self, ball: u32) -> String {
+        let more = if ball > 0 { format!("-{ball}") } else { String::new() };
+        format!("group-{}{more}", self.name)
+    }
+
+    fn all(&self) -> u32 {
+        self.times * self.balls.max(1)
+    }
+}
+
+#[derive(Default)]
 pub struct World {
+    pub events: Vec<Event>,
+    pub mail: Vec<String>,
+    pub mail_status: u16,
+    pub chest: &'static str,
+    pub opened: Vec<String>,
+    pub signals: Vec<Value>,
+    pub no_page: bool,
+    pub codes: Vec<String>,
+    pub events_status: u16,
+    pub form: &'static str,
+    pub hidden: bool,
+    pub worn: &'static str,
     pub now: i64,
     pub channels: Vec<Live>,
     pub campaigns: Vec<Campaign>,
@@ -47,6 +88,7 @@ pub struct World {
     pub wrong_401: u32,
     pub down: bool,
     pub list_status: u16,
+    pub list_wait: u32,
     pub inventory_status: u16,
     pub refuses_claims: bool,
     pub claim_error: bool,
@@ -64,6 +106,7 @@ pub struct World {
     pub confirmed: bool,
     pub user: &'static str,
     pub picture: &'static str,
+    pub copies: HashMap<&'static str, String>,
     pub log: Vec<(String, bool)>,
     watched: Option<(String, i64)>,
     rest: i64,
@@ -77,8 +120,13 @@ impl World {
             now,
             counts: true,
             list_status: 200,
+            list_wait: 270,
             inventory_status: 200,
             links_status: 200,
+            events_status: 200,
+            form: "",
+            hidden: false,
+            mail_status: 204,
             user: "42",
             ..World::default()
         }
@@ -101,6 +149,7 @@ impl World {
         self.campaigns.push(Campaign {
             id: id.into(),
             game: game.into(),
+            starts: self.now - 86400 * 3,
             ends: self.now + hours * 3600,
             drops_end: None,
             linked: true,
@@ -110,6 +159,65 @@ impl World {
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
         self.campaigns.last_mut().unwrap()
+    }
+
+    pub fn event(&mut self, name: &str, places: &[&str], hours: i64, times: u32) -> &mut Event {
+        self.events.push(Event {
+            name: name.into(),
+            places: places.iter().map(|p| p.to_string()).collect(),
+            ends: self.now + hours * 3600,
+            times,
+            ..Event::default()
+        });
+        self.events.last_mut().unwrap()
+    }
+
+    fn rewards(&self) -> Value {
+        let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
+        let place = |p: &String| json!({"id": format!("id-{p}"), "displayName": p, "slug": p.to_lowercase()});
+        let all = self.events.iter().filter(|_| !self.hidden).map(|e| {
+            let group = |n: u32| {
+                json!({"id": e.group(n), "categories": e.places.iter().map(place).collect::<Vec<_>>(),
+                    "repeat": (e.times > 1).then(|| json!({"everyHours": 24, "times": e.times})),
+                    "rewards": [{"id": "ball", "name": format!("Ball {}", e.name)}], "unlockRequirements": {"minuteWatchedGoal": 20}})
+            };
+            json!({
+                "id": format!("event-{}", e.name), "name": e.name, "startsAt": time(0), "endsAt": time(e.ends),
+                "rewardGroups": (0..e.balls.max(1)).map(group).collect::<Vec<_>>(),
+            })
+        });
+        json!({"campaigns": all.collect::<Vec<_>>()})
+    }
+
+    fn badges(&self) -> Value {
+        let all = self.events.iter().map(|e| {
+            let before = (!e.after.is_empty()).then(|| json!({"setId": e.after, "versionId": "1"}));
+            json!({"setId": format!("badge-{}", e.name), "versionId": "1", "title": format!("Ball {}", e.name),
+                "requirement": {"campaignId": format!("event-{}", e.name), "watchTimeOnly": true, "requiredMinutes": 20, "evolvesFrom": before}})
+        });
+        json!({"badges": all.collect::<Vec<_>>()})
+    }
+
+    fn count_event(&mut self, game: &str, minutes: u32) {
+        let (now, given) = (self.now, self.form == "given");
+        for e in &mut self.events {
+            if !e.full && (e.closes <= now || e.paid && e.balls > 1 && e.grants % e.times == 0) {
+                (e.minutes, e.paid) = (0, false);
+            }
+            let worn = e.after.is_empty() || e.after == self.worn;
+            if e.full || e.paid || e.grants >= e.all() || !worn || now >= e.ends || !e.places.iter().any(|p| p == game)
+            {
+                continue;
+            }
+            if e.minutes == 0 && minutes > 0 {
+                e.closes = now + 86400;
+            }
+            e.minutes = (e.minutes + minutes).min(20);
+            e.full = e.minutes == 20;
+            if e.full && given {
+                (e.full, e.paid, e.grants) = (false, true, e.grants + 1);
+            }
+        }
     }
 
     pub fn live(&mut self, login: &str) -> &mut Live {
@@ -134,6 +242,7 @@ impl World {
         self.rest %= 60;
         let live = self.channels.iter().find(|c| c.login == login).unwrap();
         let open = |c: &&Campaign| c.drops.iter().any(|(d, _)| !self.claimed.contains(d));
+        let game = live.game.clone();
         let found = match &live.credits {
             Some(id) => self.campaigns.iter().find(|c| c.id == *id),
             None => self.campaigns.iter().filter(|c| c.game == live.game).find(open),
@@ -147,6 +256,7 @@ impl World {
                 }
             }
         }
+        self.count_event(&game, minutes);
     }
 
     pub fn asked(&self, part: &str) -> usize {
@@ -167,7 +277,7 @@ impl World {
                 let claimed = self.claimed.contains(id);
                 let claim = (minutes >= *required && !claimed).then(|| format!("claim-{id}"));
                 let mut drop = json!({
-                    "id": id, "name": format!("Drop {id}"), "startAt": time(self.now - 86400 * 3), "endAt": time(c.drops_end.unwrap_or(c.ends)),
+                    "id": id, "name": format!("Drop {id}"), "startAt": time(c.starts), "endAt": time(c.drops_end.unwrap_or(c.ends)),
                     "requiredMinutesWatched": required, "requiredSubs": 0, "preconditionDrops": before,
                     "benefitEdges": [{"benefit": {"id": format!("reward-{id}"), "name": "x", "distributionType": if c.badges { "BADGE" } else { "DIRECT_ENTITLEMENT" },
                         "imageAssetURL": "https://static-cdn.jtvnw.net/x.png"}}],
@@ -180,9 +290,9 @@ impl World {
             })
             .collect();
         let mut campaign = json!({
-            "id": c.id, "name": format!("Campaign {}", c.id), "status": "ACTIVE",
+            "id": c.id, "name": format!("Campaign {}", c.id), "status": if c.starts > self.now { "UPCOMING" } else { "ACTIVE" },
             "game": {"id": format!("id-{}", c.game), "displayName": c.game, "slug": c.game.to_lowercase()},
-            "startAt": time(self.now - 86400 * 3), "endAt": time(c.ends), "accountLinkURL": "https://example.com/link",
+            "startAt": time(c.starts), "endAt": time(c.ends), "accountLinkURL": "https://example.com/link",
             "allow": {"isEnabled": !c.allowed.is_empty(), "channels": c.allowed.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
             "timeBasedDrops": drops,
             "liveChannels": (0..self.stale).map(|n| json!({"id": n.to_string(), "login": format!("stale{n}"), "viewers": 5000,
@@ -221,6 +331,47 @@ impl World {
                 let mine = self.campaigns.iter().filter(|c| !self.silent && self.touched(c));
                 json!({"currentUser": {"inventory": {"dropCampaignsInProgress": mine.map(lean).collect::<Vec<_>>()}}})
             }
+            "Events" if self.events_status != 200 => return Err(self.events_status),
+            "Events" => {
+                let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
+                let form = self.form;
+                let told = |e: &&Event| (e.minutes > 0 || e.grants > 0) && !(e.paid && form == "gone");
+                let running = self.events.iter().filter(told).map(|e| {
+                    let last = if e.paid { e.grants - 1 } else { e.grants.min(e.all() - 1) } / e.times;
+                    let group = |n: u32| {
+                        let (here, window) = (n == last, json!({"expiresAt": time(e.closes)}));
+                        let grants = (e.grants - n * e.times).min(e.times);
+                        let standing = match (form, e.full, e.paid && here) {
+                            _ if !here => json!({"status": "CLAIMED", "currentMinutesWatched": 20, "grantCount": grants}),
+                            (_, true, _) => json!({"status": "CLAIMABLE", "currentMinutesWatched": 20, "grantCount": grants, "currentWindow": window}),
+                            ("zeroed", _, true) => json!({"status": "IN_PROGRESS", "currentMinutesWatched": 0, "grantCount": grants, "currentWindow": window}),
+                            ("given", _, true) => json!({"status": "IN_PROGRESS", "currentMinutesWatched": 20, "grantCount": grants, "currentWindow": window}),
+                            ("bare", _, true) => json!({"status": "CLAIMED", "currentMinutesWatched": 20, "grantCount": grants}),
+                            (_, _, true) => json!({"status": "CLAIMED", "currentMinutesWatched": 20, "grantCount": grants, "nextEligibleAt": time(e.closes), "currentWindow": window}),
+                            _ => json!({"status": "IN_PROGRESS", "currentMinutesWatched": e.minutes, "grantCount": grants, "currentWindow": window}),
+                        };
+                        json!({"id": e.group(n), "self": standing})
+                    };
+                    json!({"id": format!("event-{}", e.name), "rewardGroups": (0..=last).map(group).collect::<Vec<_>>()})
+                });
+                json!({"currentUser": {"selectedBadge": {"setID": self.worn, "version": "1"},
+                    "inventory": {"viewerRewardDropCampaignsInProgress": running.collect::<Vec<_>>(), "completedRewardCampaigns": []}},
+                    "channelViewer": {"earnedBadges": [{"setID": "charmander", "version": "1"}]}})
+            }
+            "DropsPage_ClaimDropRewards" if text(&v["input"]["dropInstanceID"]).contains('#') => {
+                let id = text(&v["input"]["dropInstanceID"]);
+                let found = self
+                    .events
+                    .iter_mut()
+                    .find(|e| e.full && id == format!("42#event-{}#{}", e.name, e.group(e.grants / e.times)));
+                let status = if let Some(e) = found.filter(|_| !self.refuses_claims) {
+                    (e.full, e.paid, e.grants) = (false, true, e.grants + 1);
+                    "ELIGIBLE_FOR_ALL"
+                } else {
+                    "INELIGIBLE"
+                };
+                json!({"claimDropRewards": {"status": status}})
+            }
             "DropsPage_ClaimDropRewards" => {
                 let id = text(&v["input"]["dropInstanceID"]).replace("claim-", "");
                 let of = self.campaigns.iter().find(|c| c.drops.iter().any(|(d, _)| *d == id)).unwrap();
@@ -244,7 +395,7 @@ impl World {
             "VideoPlayerStreamInfoOverlayChannel" => {
                 let live = self.channels.iter().find(|c| c.on && c.login == text(&v["channel"]));
                 json!({"user": {"id": live.map(|c| format!("ch-{}", c.login)), "stream": live.map(|_| json!({"id": "1"})),
-                    "broadcastSettings": {"game": live.map(|c| json!({"id": format!("id-{}", c.game)}))}}})
+                    "broadcastSettings": {"game": live.map(|c| json!({"id": format!("id-{}", c.game), "name": c.game}))}}})
             }
             "Me" if self.picture.is_empty() => return Err(500),
             "Me" => json!({"currentUser": {"profileImageURL": self.picture}}),
@@ -259,6 +410,38 @@ impl World {
                 };
                 let users = v["logins"].as_array().unwrap().iter();
                 json!({"users": users.map(|l| json!({"channel": {"viewerDropCampaigns": offers(l)}})).collect::<Vec<_>>()})
+            }
+            "Points" => {
+                let login = text(&v["login"]);
+                let chest = (login == self.chest).then(|| json!({"id": "chest-1"}));
+                let points = json!({"balance": 180, "availableClaim": chest});
+                json!({"channel": {"id": format!("ch-{login}"), "self": {"communityPoints": points}}})
+            }
+            "OpenChest" => {
+                let (channel, claim) = (text(&v["input"]["channelID"]), text(&v["input"]["claimID"]));
+                assert_eq!((channel.as_str(), claim.as_str()), (format!("ch-{}", self.chest).as_str(), "chest-1"));
+                self.opened.push(std::mem::take(&mut self.chest).to_owned());
+                json!({"claimCommunityPoints": {"currentPoints": 230, "error": null}})
+            }
+            "Codes" => {
+                let one = |body: &String| {
+                    json!({"node": {"type": "quests_viewer_reward_campaign_earned_code", "createdAt": "2026-12-19T10:00:00Z",
+                        "thumbnailURL": "https://static-cdn.jtvnw.net/x.png", "body": body}})
+                };
+                let badge = json!({"node": {"type": "quests_viewer_reward_campaign_earned_badge", "createdAt": "2026-12-19T10:00:00Z",
+                    "thumbnailURL": "", "body": "You have earned a badge: One!"}});
+                let edges: Vec<Value> = self.codes.iter().map(one).chain([badge]).collect();
+                json!({"currentUser": {"notifications": {"edges": edges}}})
+            }
+            "Favorites" => {
+                let one = |login: &Value| {
+                    let live = self.channels.iter().find(|c| c.on && *login == c.login.as_str());
+                    let drops = live.map(|l| self.campaigns.iter().filter(|c| !l.refuses && c.game == l.game));
+                    let drops = drops.map(|d| d.map(|c| json!({"id": c.id})).collect::<Vec<_>>());
+                    json!({"login": login, "stream": live.map(|_| json!({"id": "1"})), "channel": {"viewerDropCampaigns": drops},
+                        "broadcastSettings": {"game": live.map(|l| json!({"id": format!("id-{}", l.game)}))}})
+                };
+                json!({"users": v["logins"].as_array().unwrap().iter().map(one).collect::<Vec<_>>()})
             }
             "PlaybackAccessToken" => {
                 json!({"streamPlaybackAccessToken": {"signature": "SIGNATURE", "value": "PLAYBACK"}})
@@ -290,6 +473,32 @@ impl World {
                     (status, _) => (status, String::new()),
                 }
             }
+            "www.twitch.tv" if self.no_page => (503, String::new()),
+            "www.twitch.tv" => {
+                (200, "<script src=\"https://assets.twitch.tv/config/settings.0a1b.js\"></script>".into())
+            }
+            "assets.twitch.tv" => (200, r#"window.x={"spade_url":"https://spade.twitch.tv/track"}"#.into()),
+            "spade.twitch.tv" => {
+                let form = reqwest::Url::parse(&format!("http://x/?{}", String::from_utf8_lossy(body))).unwrap();
+                let data = form.query_pairs().find(|(name, _)| name == "data").unwrap().1.into_owned();
+                let data = BASE64_STANDARD.decode(data).unwrap();
+                self.signals.push(serde_json::from_slice(&data).unwrap());
+                (204, String::new())
+            }
+            host @ ("discord.com" | "ntfy.sh") => {
+                if self.mail_status < 300 {
+                    self.mail.push(format!("{host} {}", String::from_utf8_lossy(body)));
+                }
+                (self.mail_status, String::new())
+            }
+            "raw.githubusercontent.com" if !self.events.is_empty() && file != "drops.json" => {
+                ok(if file == "rewards.json" { self.rewards() } else { self.badges() })
+            }
+            "raw.githubusercontent.com" => match self.copies.get(file) {
+                Some(copy) if etag == Some(&format!("copy{}", copy.len())) => (304, String::new()),
+                Some(copy) => (200, copy.clone()),
+                None => (404, String::new()),
+            },
             "id.twitch.tv" => match file {
                 "validate" if self.token_bad => (401, String::new()),
                 "validate" => ok(
@@ -357,8 +566,12 @@ async fn handle(State(world): State<Shared>, request: Request) -> Response {
     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     let mut world = world.lock().unwrap();
     let (status, text) = world.answer(parts.method.as_str(), path, auth, header("if-none-match"), &body);
-    let tag = format!("{}{}", world.campaigns.len(), world.empty_list);
-    (StatusCode::from_u16(status).unwrap(), [("etag", tag), ("retry-after", "270".into())], text).into_response()
+    let tag = match path.contains("githubusercontent") {
+        true => format!("copy{}", text.len()),
+        false => format!("{}{}", world.campaigns.len(), world.empty_list),
+    };
+    let wait = world.list_wait.to_string();
+    (StatusCode::from_u16(status).unwrap(), [("etag", tag), ("retry-after", wait)], text).into_response()
 }
 
 pub async fn serve(world: &Shared) -> SocketAddr {

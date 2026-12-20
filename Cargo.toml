@@ -7,9 +7,10 @@ rust-version = "1.100"
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
-jiff = { version = "1", default-features = false, features = ["std"] }
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "form"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

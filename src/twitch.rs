@@ -2,13 +2,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use tokio::time::sleep;
 
 use crate::account::{Account, identity, write_file};
-use crate::campaign::{Campaign, Channel, Inventory, parse_inventory, parse_list};
+use crate::campaign::{Campaign, Channel, Inventory, now, parse_inventory, parse_list, picture, seconds};
 use crate::error::{Error, Result};
-use crate::http::Http;
+use crate::event::parse_events;
+use crate::http::{Answer, Http};
 
 struct Op(&'static str, &'static str);
 
@@ -22,25 +27,55 @@ const PLAYBACK: Op = Op("PlaybackAccessToken", "ed230aa1e33e07eebb8928504583da78
 const PROGRESS: &str = "query Progress { currentUser { inventory { dropCampaignsInProgress { id self { isAccountConnected } timeBasedDrops { id self { currentMinutesWatched isClaimed dropInstanceID } } } } } }";
 const ME: &str = "query Me { currentUser { profileImageURL(width: 70) } }";
 const LINKS: &str = "query Links($logins: [String!]) { users(logins: $logins) { channel { viewerDropCampaigns { id self { isAccountConnected } } } } }";
+const FAVORITES: &str = "query Favorites($logins: [String!]) { users(logins: $logins) { login stream { id } broadcastSettings { game { id } } channel { viewerDropCampaigns { id } } } }";
+const POINTS: &str = "query Points($login: String!) { channel(name: $login) { id self { communityPoints { balance availableClaim { id } } } } }";
+const OPEN_CHEST: &str = "mutation OpenChest($input: ClaimCommunityPointsInput!) { claimCommunityPoints(input: $input) { currentPoints error { code } } }";
+const CODES: &str = "query Codes { currentUser { notifications(first: 100, language: \"en\") { edges { node { type createdAt body thumbnailURL } } } } }";
+const STANDING: &str = "query Events($login: String!) { currentUser { selectedBadge { setID version } inventory { viewerRewardDropCampaignsInProgress { id rewardGroups { id self { status currentMinutesWatched grantCount nextEligibleAt currentWindow { expiresAt } } } } completedRewardCampaigns { id } } } channelViewer(userLogin: $login, channelLogin: $login) { earnedBadges { setID version } } }";
 const MOST_LOGINS: usize = 100;
 
 const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://dropsalerts.com/api/twitch/drops";
-const LIST_FILE: &str = "campaigns.json";
-const ETAG_FILE: &str = "campaigns.etag";
+const COPY: &str = "https://raw.githubusercontent.com/SunkwiBOT/twitch-drops-api/main";
+const DROPS: &str = "campaigns.json";
+const EVENTS: &str = "rewards.json";
+const BADGES: &str = "badges.json";
+const OLD: i64 = 60 * 60;
 const NET_PAUSE: i64 = 10;
 pub const LIST_PAUSE: i64 = 5 * 60;
 const LONGEST_WAIT: u32 = 3600;
 const PACE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 
+pub struct Friend {
+    pub login: String,
+    pub game: String,
+    pub campaigns: Vec<String>,
+}
+
+pub struct Show {
+    pub game: String,
+    pub game_name: String,
+    channel: String,
+    broadcast: String,
+}
+
+#[derive(Serialize)]
+pub struct Voucher {
+    pub at: i64,
+    pub name: String,
+    pub code: String,
+    pub image: String,
+}
+
 pub struct Twitch {
     pub http: Http,
     pub account: Account,
+    spade: OnceCell<String>,
 }
 
 impl Twitch {
     pub fn new(http: Http, account: Account) -> Twitch {
-        Twitch { http, account }
+        Twitch { http, account, spade: OnceCell::new() }
     }
 
     pub async fn inventory(&self) -> Result<Inventory> {
@@ -53,6 +88,16 @@ impl Twitch {
         match answer["data"]["currentUser"].take() {
             Value::Object(mut user) => Ok(user.remove("inventory").unwrap_or_default()),
             _ => Err(Error::Data("progress")),
+        }
+    }
+
+    pub async fn events(&self) -> Result<Value> {
+        let body = json!({"operationName": "Events", "query": STANDING, "variables": {"login": self.account.login}});
+        let mut answer = self.ask("Events", body).await?;
+        if answer["data"]["currentUser"]["inventory"].is_object() {
+            Ok(answer["data"].take())
+        } else {
+            Err(Error::Data("events"))
         }
     }
 
@@ -94,13 +139,84 @@ impl Twitch {
         Ok(links)
     }
 
-    pub async fn live_game(&self, login: &str) -> Result<Option<String>> {
+    pub async fn open_chest(&self, login: &str) -> Result<i64> {
+        let body = json!({"operationName": "Points", "query": POINTS, "variables": {"login": login}});
+        let answer = self.ask("Points", body).await?;
+        let channel = &answer["data"]["channel"];
+        let points = &channel["self"]["communityPoints"];
+        let (Some(channel), Some(chest)) = (channel["id"].as_str(), points["availableClaim"]["id"].as_str()) else {
+            return Ok(0);
+        };
+        let input = json!({"input": {"channelID": channel, "claimID": chest}});
+        let body = json!({"operationName": "OpenChest", "query": OPEN_CHEST, "variables": input});
+        let answer = self.ask("OpenChest", body).await?;
+        let after = answer["data"]["claimCommunityPoints"]["currentPoints"].as_i64();
+        Ok(after.zip(points["balance"].as_i64()).map_or(0, |(after, before)| (after - before).max(0)))
+    }
+
+    pub async fn codes(&self) -> Result<Vec<Voucher>> {
+        let answer = self.ask("Codes", json!({"operationName": "Codes", "query": CODES})).await?;
+        let edges = answer["data"]["currentUser"]["notifications"]["edges"].as_array().ok_or(Error::Data("codes"))?;
+        Ok(edges.iter().filter_map(|edge| read_code(&edge["node"])).collect())
+    }
+
+    pub async fn favorites(&self, logins: &[String]) -> Result<Vec<Friend>> {
+        let body = json!({"operationName": "Favorites", "query": FAVORITES, "variables": {"logins": logins}});
+        let answer = self.ask("Favorites", body).await?;
+        let users = answer["data"]["users"].as_array().ok_or(Error::Data("favorites"))?;
+        Ok(users.iter().filter_map(read_friend).collect())
+    }
+
+    pub async fn live(&self, login: &str) -> Result<Option<Show>> {
         let answer = self.gql(&STREAM, json!({"channel": login})).await?;
         let user = &answer["data"]["user"];
-        if user["stream"].is_null() {
-            return Ok(None);
+        let game = &user["broadcastSettings"]["game"];
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        Ok(game["id"].as_str().filter(|_| !user["stream"].is_null()).map(|id| Show {
+            game: id.to_owned(),
+            game_name: text(&game["name"]),
+            channel: text(&user["id"]),
+            broadcast: text(&user["stream"]["id"]),
+        }))
+    }
+
+    pub async fn live_game(&self, login: &str) -> Result<Option<String>> {
+        Ok(self.live(login).await?.map(|show| show.game))
+    }
+
+    pub async fn signal(&self, login: &str, show: &Show, now: i64) -> Result<()> {
+        let spade = self.spade.get_or_try_init(|| self.find_spade(login)).await?;
+        let at = jiff::Timestamp::from_second(now).map_err(|_| Error::Data("time"))?.to_string();
+        let data = json!([{"event": "minute-watched", "properties": {
+            "broadcast_id": show.broadcast, "channel_id": show.channel, "channel": login, "client_time": at,
+            "game": show.game_name, "game_id": show.game, "hidden": false, "is_live": true, "live": true,
+            "location": "channel", "logged_in": true, "minutes_logged": 1, "muted": false, "player": "site",
+            "user_id": self.account.user_id,
+        }}]);
+        let data = BASE64_STANDARD.encode(data.to_string());
+        let agent = &identity(&self.account.client_id, &self.account.device_id)["user-agent"];
+        let send = |c: &reqwest::Client| c.post(spade).header("user-agent", agent).form(&[("data", &data)]);
+        match self.http.send(send).await?.0 {
+            200..=299 => Ok(()),
+            status => Err(Error::Status(status)),
         }
-        Ok(user["broadcastSettings"]["game"]["id"].as_str().map(str::to_owned))
+    }
+
+    async fn find_spade(&self, login: &str) -> Result<String> {
+        let page = self.page(&format!("https://www.twitch.tv/{login}")).await?;
+        if let Some(spade) = read_spade(&page) {
+            return Ok(spade);
+        }
+        let script = page.split('"').find(|part| part.starts_with("https://") && part.contains("/config/settings."));
+        read_spade(&self.page(script.ok_or(Error::Data("channel page"))?).await?).ok_or(Error::Data("channel page"))
+    }
+
+    async fn page(&self, address: &str) -> Result<String> {
+        let agent = &identity(&self.account.client_id, &self.account.device_id)["user-agent"];
+        match self.http.send(|c| c.get(address).header("user-agent", agent)).await? {
+            (200, body) => Ok(String::from_utf8_lossy(&body).into_owned()),
+            (status, _) => Err(Error::Status(status)),
+        }
     }
 
     pub async fn playback(&self, login: &str) -> Result<(String, String)> {
@@ -157,9 +273,9 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
     for error in answer["errors"].as_array().into_iter().flatten() {
         match error["message"].as_str().unwrap_or("no reason given") {
             "PersistedQueryNotFound" => return Err(Error::Outdated(op)),
-            _ if op == "Links" && answer["data"]["users"].is_array() => {}
+            _ if ["Links", "Favorites"].contains(&op) && answer["data"]["users"].is_array() => {}
             m if BUSY.contains(&m) => return Err(Error::Busy),
-            "server error" if op != INVENTORY.0 && answer["data"].is_object() => {}
+            "server error" if ![INVENTORY.0, "Events"].contains(&op) && answer["data"].is_object() => {}
             "server error" => return Err(Error::Busy),
             m => return Err(Error::Twitch(m.to_owned())),
         }
@@ -178,6 +294,34 @@ fn read_links(answer: &Value) -> HashMap<String, bool> {
     campaigns.filter_map(|c| Some((c["id"].as_str()?.to_owned(), c["self"]["isAccountConnected"].as_bool()?))).collect()
 }
 
+fn read_spade(page: &str) -> Option<String> {
+    let found = page.split_once(r#""spade_url":""#)?.1.split_once('"')?.0;
+    found.starts_with("https://").then(|| found.to_owned())
+}
+
+fn read_code(node: &Value) -> Option<Voucher> {
+    let body = node["body"].as_str().filter(|_| node["type"].as_str().is_some_and(|t| t.ends_with("_earned_code")))?;
+    let known = body
+        .split_once("! Click here to redeem:")
+        .and_then(|(name, code)| Some((name.split_once(':')?.1.trim(), code.trim().trim_end_matches('.'))));
+    let (name, code) = known.unwrap_or((body, ""));
+    Some(Voucher {
+        at: node["createdAt"].as_str().and_then(seconds)?,
+        name: name.to_owned(),
+        code: code.to_owned(),
+        image: picture(node["thumbnailURL"].as_str().map(str::to_owned)),
+    })
+}
+
+fn read_friend(user: &Value) -> Option<Friend> {
+    let campaigns = user["channel"]["viewerDropCampaigns"].as_array().into_iter().flatten();
+    Some(Friend {
+        login: user["login"].as_str().filter(|_| user["stream"].is_object())?.to_owned(),
+        game: user["broadcastSettings"]["game"]["id"].as_str()?.to_owned(),
+        campaigns: campaigns.filter_map(|c| Some(c["id"].as_str()?.to_owned())).collect(),
+    })
+}
+
 fn read_channels(answer: &Value) -> Vec<Channel> {
     let edges = answer["data"]["game"]["streams"]["edges"].as_array();
     let channel = |edge: &Value| {
@@ -193,19 +337,41 @@ fn read_channels(answer: &Value) -> Vec<Channel> {
 
 pub struct List {
     dir: PathBuf,
-    etag: Option<String>,
     all: Vec<Campaign>,
     turn: u32,
+    read: i64,
     next: i64,
     failed: bool,
+    copied: bool,
 }
 
 impl List {
     pub fn load(dir: &Path) -> List {
-        let stored = std::fs::read(dir.join(LIST_FILE)).ok().and_then(|body| parse_list(&body).ok());
-        let etag = stored.is_some().then(|| std::fs::read_to_string(dir.join(ETAG_FILE)).ok()).flatten();
-        let turn = u32::from(stored.is_some());
-        List { dir: dir.to_owned(), etag, all: stored.unwrap_or_default(), turn, next: 0, failed: false }
+        let mut list =
+            List { dir: dir.to_owned(), all: Vec::new(), turn: 0, read: 0, next: 0, failed: false, copied: false };
+        match parse_list(&list.stored(DROPS)) {
+            Ok(drops) => {
+                let written = std::fs::metadata(dir.join(DROPS)).and_then(|file| file.modified()).ok();
+                let age = written.and_then(|at| at.elapsed().ok()).map_or(0, |age| age.as_secs() as i64);
+                (list.all, list.turn, list.read) = (drops, 1, now() - age);
+            }
+            Err(_) => list.forget(&[DROPS]),
+        }
+        match parse_events(&list.stored(EVENTS), &list.stored(BADGES)) {
+            Ok(events) => list.join(events),
+            Err(_) => list.forget(&[EVENTS, BADGES]),
+        }
+        list
+    }
+
+    fn stored(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.dir.join(name)).unwrap_or_default()
+    }
+
+    fn forget(&self, names: &[&str]) {
+        for name in names {
+            let _ = std::fs::remove_file(self.dir.join(name).with_extension("etag"));
+        }
     }
 
     pub fn news(&self, seen: &mut u32) -> Option<Vec<Campaign>> {
@@ -217,10 +383,11 @@ impl List {
     pub async fn fetch(&mut self, http: &Http, now: i64, seen: &mut u32) -> Result<Option<Vec<Campaign>>> {
         let wait = self.next - now;
         if !(1..=i64::from(LONGEST_WAIT)).contains(&wait) {
-            let (done, pause) = match self.ask(http).await {
+            let (done, pause) = match self.ask(http, now).await {
                 Err(Error::Net(text)) => (Err(Error::Net(text)), NET_PAUSE),
                 Err(Error::Wait(seconds)) => (Err(Error::Wait(seconds)), i64::from(seconds)),
-                done => (done, LIST_PAUSE),
+                Err(e) => (Err(e), LIST_PAUSE),
+                Ok(pause) => (Ok(()), pause),
             };
             (self.next, self.failed) = (now + pause, done.is_err());
             done?;
@@ -230,25 +397,92 @@ impl List {
         Ok(self.news(seen))
     }
 
-    async fn ask(&mut self, http: &Http) -> Result<()> {
-        let make = |c: &reqwest::Client| {
-            let request = c.get(LIST).header("user-agent", "rust-client");
-            match &self.etag {
-                Some(etag) => request.header("if-none-match", etag),
-                None => request,
+    async fn ask(&mut self, http: &Http, now: i64) -> Result<i64> {
+        let mut pause = LIST_PAUSE;
+        match self.ask_drops(http, LIST).await {
+            Ok(()) => self.read = now,
+            Err(e) if now - self.read < OLD => return Err(e),
+            Err(e) => {
+                if self.ask_drops(http, &format!("{COPY}/drops.json")).await.is_err() {
+                    return Err(e);
+                }
+                if let Error::Wait(seconds) = e {
+                    pause = pause.max(i64::from(seconds));
+                }
             }
+        }
+        self.ask_events(http).await;
+        Ok(pause)
+    }
+
+    async fn ask_drops(&mut self, http: &Http, address: &str) -> Result<()> {
+        let answer = self.get(http, address, DROPS).await?;
+        let mut drops = match &answer {
+            Some(answer) => parse_list(&answer.body)?,
+            None if self.copied => parse_list(&self.stored(DROPS))?,
+            None => return Ok(()),
+        };
+        self.copied = address != LIST;
+        if let Some(answer) = answer.filter(|_| !self.copied) {
+            self.keep(DROPS, &answer)?;
+        }
+        let (events, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.all).into_iter().partition(|c| c.event);
+        if self.copied {
+            for drop in &mut drops {
+                drop.live = old.iter().find(|c| c.id == drop.id).map(|c| c.live.clone()).unwrap_or_default();
+            }
+            let missing: Vec<Campaign> = old.into_iter().filter(|c| !drops.iter().any(|d| d.id == c.id)).collect();
+            drops.extend(missing);
+        }
+        self.all = drops;
+        self.join(events);
+        self.turn += 1;
+        Ok(())
+    }
+
+    async fn ask_events(&mut self, http: &Http) {
+        let mut new = false;
+        for name in [EVENTS, BADGES] {
+            if let Ok(Some(answer)) = self.get(http, &format!("{COPY}/{name}"), name).await {
+                let events = match name {
+                    EVENTS => parse_events(&answer.body, b""),
+                    _ => parse_events(&self.stored(EVENTS), &answer.body),
+                };
+                new |= events.is_ok() && self.keep(name, &answer).is_ok();
+            }
+        }
+        if new && let Ok(events) = parse_events(&self.stored(EVENTS), &self.stored(BADGES)) {
+            self.all.retain(|c| !c.event);
+            self.join(events);
+            self.turn += 1;
+        }
+    }
+
+    fn join(&mut self, mut events: Vec<Campaign>) {
+        for event in events.iter_mut().filter(|e| !e.game.slug.is_empty()) {
+            if let Some(same) = self.all.iter().find(|c| c.game.id == event.game.id && !c.game.cover.is_empty()) {
+                event.game.cover = same.game.cover.clone();
+            }
+        }
+        self.all.append(&mut events);
+    }
+
+    fn keep(&self, name: &str, answer: &Answer) -> Result<()> {
+        write_file(&self.dir.join(name), &answer.body)?;
+        let etag = answer.etag.as_deref().unwrap_or_default();
+        write_file(&self.dir.join(name).with_extension("etag"), etag.as_bytes())
+    }
+
+    async fn get(&self, http: &Http, address: &str, name: &str) -> Result<Option<Answer>> {
+        let etag = std::fs::read_to_string(self.dir.join(name).with_extension("etag")).unwrap_or_default();
+        let make = |c: &reqwest::Client| {
+            let request = c.get(address).header("user-agent", "rust-client");
+            if etag.is_empty() { request } else { request.header("if-none-match", &etag) }
         };
         let answer = http.answer(make).await?;
         match answer.status {
-            200 => {
-                let list = parse_list(&answer.body)?;
-                write_file(&self.dir.join(LIST_FILE), &answer.body)?;
-                write_file(&self.dir.join(ETAG_FILE), answer.etag.as_deref().unwrap_or_default().as_bytes())?;
-                (self.etag, self.all) = (answer.etag, list);
-                self.turn += 1;
-                Ok(())
-            }
-            304 => Ok(()),
+            200 => Ok(Some(answer)),
+            304 => Ok(None),
             429 => Err(Error::Wait(answer.wait.unwrap_or(300).clamp(10, LONGEST_WAIT))),
             status => Err(Error::Net(format!("the campaign list service answered with status {status}"))),
         }
@@ -325,7 +559,12 @@ mod tests {
             for answer in ["200 OK\r\netag: W/\"one\"", "304 Not Modified", "503 Busy"] {
                 let mut s = l.accept().unwrap().0;
                 let mut head = [0; 4096];
-                let n = s.read(&mut head).unwrap();
+                let mut n = s.read(&mut head).unwrap();
+                while head[..n].windows(6).any(|w| w == b"github") {
+                    write!(s, "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n").unwrap();
+                    s = l.accept().unwrap().0;
+                    n = s.read(&mut head).unwrap();
+                }
                 heads.push(String::from_utf8_lossy(&head[..n]).to_lowercase());
                 let body = if answer.starts_with("200") { body } else { b"" };
                 write!(s, "HTTP/1.1 {answer}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len()).unwrap();
@@ -348,6 +587,134 @@ mod tests {
         assert!(!heads[0].contains("if-none-match") && heads[1].contains("if-none-match: w/\"one\""));
         std::fs::write(dir.join("campaigns.json"), b"half").unwrap();
         let list = List::load(&dir);
-        assert!(list.all.is_empty() && list.etag.is_none());
+        assert!(list.all.is_empty() && !dir.join("campaigns.etag").exists());
+    }
+
+    const DAY: i64 = 24 * 60 * 60;
+
+    async fn offered() -> (crate::fake::Shared, Http, PathBuf) {
+        let now = crate::campaign::now();
+        let mut world = crate::fake::World::new(now);
+        world.channel("one", "Rust");
+        world.campaign("a", "Rust", 100, &[("d1", 30)]);
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        world.copies.insert("rewards.json", text(crate::event::tests::EVENTS));
+        world.copies.insert("badges.json", text(crate::event::tests::BADGES));
+        world.copies.insert("drops.json", text(crate::campaign::tests::LIST));
+        let world = std::sync::Arc::new(std::sync::Mutex::new(world));
+        let http = Http::fake(crate::fake::serve(&world).await);
+        (world, http, crate::account::tests::temp_dir())
+    }
+
+    fn events(all: &[Campaign]) -> usize {
+        all.iter().filter(|c| c.event).count()
+    }
+
+    #[tokio::test]
+    async fn events_come_with_the_list_and_are_read_again_only_when_they_change() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        let all = list.fetch(&http, now, &mut seen).await.unwrap().unwrap();
+        assert_eq!((all.len() - events(&all), events(&all)), (1, 5));
+        assert_eq!(events(&List::load(&dir).all), 5);
+        assert!(list.fetch(&http, now + 300, &mut seen).await.unwrap().is_none());
+        assert_eq!(world.lock().unwrap().asked("rewards.json"), 2);
+
+        let gone = r#"{"campaigns": []}"#.to_owned();
+        world.lock().unwrap().copies.insert("rewards.json", gone);
+        assert_eq!(events(&list.fetch(&http, now + 600, &mut seen).await.unwrap().unwrap()), 0);
+    }
+
+    #[tokio::test]
+    async fn a_broken_event_list_changes_nothing() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        for (n, broken) in ["<html>", r#"{"campaigns": 5}"#].into_iter().enumerate() {
+            world.lock().unwrap().copies.insert("rewards.json", broken.to_owned());
+            list.fetch(&http, now + 300 * (n as i64 + 1), &mut seen).await.unwrap();
+            assert_eq!((events(&list.all), events(&List::load(&dir).all)), (5, 5), "{broken}");
+        }
+        world.lock().unwrap().copies.clear();
+        world.lock().unwrap().copies.insert("badges.json", "<html>".to_owned());
+        list.fetch(&http, now + 900, &mut seen).await.unwrap();
+        assert_eq!((badges(&list.all), badges(&List::load(&dir).all)), (12, 12));
+    }
+
+    fn badges(all: &[Campaign]) -> usize {
+        all.iter().flat_map(|c| &c.drops).flat_map(|d| &d.rewards).filter(|r| r.badge).count()
+    }
+
+    #[tokio::test]
+    async fn a_half_written_badge_list_is_read_again() {
+        let (_world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        std::fs::write(dir.join("badges.json"), b"{\"badg").unwrap();
+        let (mut list, mut seen) = (List::load(&dir), 0);
+        assert_eq!(badges(&list.fetch(&http, now, &mut seen).await.unwrap().unwrap()), 12);
+    }
+
+    #[tokio::test]
+    async fn the_copy_steps_in_when_the_list_is_an_hour_old() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        for (later, status) in [(600, 503), (1200, 429)] {
+            world.lock().unwrap().list_status = status;
+            let before = world.lock().unwrap().asked("api/twitch/drops");
+            assert!(list.fetch(&http, now + later, &mut seen).await.is_err());
+            assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), before + 1);
+        }
+        assert_eq!(world.lock().unwrap().asked("drops.json"), 0);
+        let copied = list.fetch(&http, now + 3 * 3600, &mut seen).await.unwrap().unwrap();
+        assert_eq!((copied.len() - events(&copied), events(&copied)), (10, 5));
+        assert!(copied.iter().any(|c| c.id == "a"));
+        for hour in 4..8 {
+            assert!(list.fetch(&http, now + hour * 3600, &mut seen).await.is_ok());
+            assert!(list.fetch(&http, now + hour * 3600 + 1800, &mut seen).await.is_ok());
+        }
+        assert_eq!(List::load(&dir).all.len() - 5, 1);
+        world.lock().unwrap().list_status = 200;
+        let again = list.fetch(&http, now + 2 * DAY, &mut seen).await.unwrap().unwrap();
+        assert_eq!(again.len() - events(&again), 1);
+    }
+
+    #[tokio::test]
+    async fn the_wait_the_list_asks_for_holds_when_the_copy_steps_in() {
+        let (world, http, dir) = offered().await;
+        world.lock().unwrap().list_status = 429;
+        world.lock().unwrap().list_wait = 3600;
+        let (mut list, mut one, mut two, now) = (List::load(&dir), 0, 0, crate::campaign::now());
+        list.fetch(&http, now, &mut one).await.unwrap();
+        let asked = world.lock().unwrap().asked("api/twitch/drops");
+        assert!(list.fetch(&http, now + 3000, &mut two).await.unwrap().is_some());
+        assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), asked);
+        list.fetch(&http, now + 3601, &mut one).await.unwrap();
+        assert_eq!(world.lock().unwrap().asked("api/twitch/drops"), asked + 1);
+    }
+
+    #[tokio::test]
+    async fn the_copy_is_used_at_once_when_there_is_no_list_yet() {
+        let (world, http, dir) = offered().await;
+        world.lock().unwrap().list_status = 429;
+        let (mut list, mut seen) = (List::load(&dir), 0);
+        let copied = list.fetch(&http, crate::campaign::now(), &mut seen).await.unwrap().unwrap();
+        assert_eq!(copied.len() - events(&copied), 9);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_stored_list_is_kept_and_the_copy_keeps_the_known_channels() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        let live = list.all[0].live.len();
+        let copy = std::fs::read_to_string(dir.join("campaigns.json")).unwrap().replace("liveChannels", "nothing");
+        world.lock().unwrap().list_status = 429;
+        world.lock().unwrap().copies.insert("drops.json", copy);
+        let (mut list, mut seen) = (List::load(&dir), 0);
+        assert!(list.fetch(&http, now + 60, &mut seen).await.is_err());
+        assert_eq!(list.fetch(&http, now + 2 * 3600, &mut seen).await.unwrap().unwrap()[0].live.len(), live);
+        assert!(live > 0);
     }
 }

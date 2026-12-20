@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 use crate::error::{Error, Result};
+use crate::event::UNKNOWN;
 
 #[derive(Debug, Clone)]
 pub struct Game {
@@ -41,6 +42,20 @@ pub struct TimedDrop {
     pub rewards: Vec<Reward>,
     pub claimed: bool,
     pub claim_id: Option<String>,
+    pub times: u32,
+    pub every: i64,
+    pub done: u32,
+    pub opens: i64,
+    pub wear: Option<Worn>,
+    pub skip: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Worn {
+    pub key: String,
+    pub name: String,
+    pub on: bool,
+    pub yours: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +70,9 @@ pub struct Campaign {
     pub allowed: Vec<String>,
     pub live: Vec<Channel>,
     pub drops: Vec<TimedDrop>,
+    pub event: bool,
+    pub places: Vec<Game>,
+    pub skip: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +88,10 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    fn awarded(&self, reward: &Reward, drop: &TimedDrop) -> bool {
+        self.awards.get(&reward.id).is_some_and(|a| (drop.starts_at..drop.ends_at).contains(&a.at))
+    }
+
     pub fn update(&mut self, progress: &Value, known: &[Campaign]) {
         let campaigns = progress["dropCampaignsInProgress"].as_array().into_iter().flatten();
         for counted in campaigns.filter_map(|c| RawCounted::deserialize(c).ok()) {
@@ -240,11 +262,11 @@ struct RawAward {
 
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
 
-fn picture(address: Option<String>) -> String {
+pub(crate) fn picture(address: Option<String>) -> String {
     address.filter(|a| a.starts_with(PICTURES)).unwrap_or_default()
 }
 
-fn seconds(time: &str) -> Option<i64> {
+pub(crate) fn seconds(time: &str) -> Option<i64> {
     time.parse::<jiff::Timestamp>().ok().map(|t| t.as_second())
 }
 
@@ -276,6 +298,9 @@ impl RawCampaign {
                 slug: self.game.slug.unwrap_or_default(),
                 cover: picture(self.game.cover),
             },
+            event: false,
+            places: Vec::new(),
+            skip: false,
         })
     }
 }
@@ -306,12 +331,19 @@ impl RawDrop {
                 .collect(),
             claimed,
             claim_id,
+            times: 1,
+            every: 0,
+            done: 0,
+            opens: 0,
+            wear: None,
+            skip: false,
         })
     }
 }
 
 pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let list: RawList = serde_json::from_slice(body).map_err(|_| Error::Data("campaign list"))?;
+    let mut known = HashSet::new();
     let all: Vec<Campaign> = list
         .games
         .iter()
@@ -319,8 +351,9 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
         .filter_map(|(g, raw)| {
             let mut campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
             campaign.game.cover = campaign.game.cover.or_else(|| g.cover.clone());
-            (campaign.status.as_deref() == Some("ACTIVE")).then(|| campaign.read())?
+            matches!(campaign.status.as_deref(), Some("ACTIVE" | "UPCOMING")).then(|| campaign.read())?
         })
+        .filter(|c| known.insert(c.id.clone()))
         .collect();
     if all.is_empty() { Err(Error::Data("campaign list")) } else { Ok(all) }
 }
@@ -347,10 +380,18 @@ pub fn parse_inventory(data: &Value) -> Result<Inventory> {
 
 pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<String, bool>) -> Vec<Campaign> {
     let mut uses: HashMap<String, u32> = HashMap::new();
-    for reward in list.iter().flat_map(|c| &c.drops).flat_map(|d| &d.rewards) {
-        *uses.entry(reward.id.clone()).or_default() += 1;
+    for drop in list.iter().flat_map(|c| &c.drops) {
+        for reward in drop.rewards.iter().filter(|r| inventory.awarded(r, drop)) {
+            *uses.entry(reward.id.clone()).or_default() += 1;
+        }
     }
     for campaign in &mut list {
+        if campaign.event {
+            if let Some(known) = inventory.campaigns.iter().find(|c| c.id == campaign.id) {
+                *campaign = known.clone();
+            }
+            continue;
+        }
         campaign.linked = links.get(&campaign.id).copied();
         match inventory.campaigns.iter().find(|c| c.id == campaign.id) {
             Some(known) => {
@@ -364,13 +405,7 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
             None => {
                 for drop in &mut campaign.drops {
                     drop.claimed = !drop.rewards.is_empty()
-                        && drop.rewards.iter().all(|r| {
-                            uses[&r.id] == 1
-                                && inventory
-                                    .awards
-                                    .get(&r.id)
-                                    .is_some_and(|a| (drop.starts_at..drop.ends_at).contains(&a.at))
-                        });
+                        && drop.rewards.iter().all(|r| uses.get(&r.id) == Some(&1) && inventory.awarded(r, drop));
                 }
             }
         }
@@ -392,15 +427,47 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
             *links.entry(campaign.game.id.clone()).or_default() |= linked;
         }
     }
-    for campaign in &mut list {
+    for campaign in list.iter_mut().filter(|c| !c.event) {
         campaign.linked = campaign.linked.or_else(|| links.get(&campaign.game.id).copied());
     }
     list
 }
 
 impl TimedDrop {
+    pub fn key(&self) -> String {
+        if self.times > 1 { format!("{}#{}", self.id, self.done) } else { self.id.clone() }
+    }
+
+    pub fn take(&mut self) {
+        self.done += 1;
+        (self.claimed, self.claim_id) = (self.done >= self.times, None);
+        if !self.claimed {
+            self.minutes = 0;
+        }
+    }
+
+    pub fn closes(&self) -> i64 {
+        self.ends_at - self.later()
+    }
+
+    fn later(&self) -> i64 {
+        i64::from(self.times.saturating_sub(self.done + 1)) * self.every
+    }
+
     pub fn image(&self) -> &str {
         self.rewards.first().map_or("", |r| r.image.as_str())
+    }
+
+    pub fn full(&self) -> bool {
+        self.minutes >= self.required
+    }
+
+    fn started(&self) -> bool {
+        self.done > 0 || self.minutes > 0 || (1..UNKNOWN).contains(&self.opens)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.wear.as_ref().is_none_or(|w| w.on)
     }
 
     pub fn free(&self) -> bool {
@@ -409,9 +476,59 @@ impl TimedDrop {
 }
 
 impl Campaign {
+    pub fn timed(&self) -> impl Iterator<Item = &TimedDrop> {
+        self.drops.iter().filter(|d| d.required > 0 && !d.needs_sub)
+    }
+
     pub fn free(&self) -> bool {
-        let mut timed = self.drops.iter().filter(|d| d.required > 0 && !d.needs_sub).peekable();
-        timed.peek().is_some() && timed.all(TimedDrop::free)
+        self.event || (self.timed().next().is_some() && self.timed().all(TimedDrop::free))
+    }
+
+    pub fn spots(&self) -> &[Game] {
+        if self.places.is_empty() { std::slice::from_ref(&self.game) } else { &self.places }
+    }
+
+    pub fn closes(&self, now: i64) -> i64 {
+        self.ends_at - self.days(now)
+    }
+
+    fn days(&self, now: i64) -> i64 {
+        let mut open: Vec<&TimedDrop> = self.timed().filter(|d| !d.claimed && !d.skip && d.ready()).collect();
+        open.sort_by_key(|d| !d.started());
+        let (mut next, mut last) = (0, 0);
+        for drop in open {
+            let start = next + drop.later();
+            if now + start + i64::from(self.need(drop)) * 60 <= self.ends_at {
+                (next, last) = (start + drop.every, start);
+            }
+        }
+        last
+    }
+
+    fn last(&self, drop: &TimedDrop, now: i64) -> i64 {
+        drop.ends_at - drop.later().max(self.days(now))
+    }
+
+    pub fn waits(&self, now: i64) -> bool {
+        self.drops.iter().any(|d| (now + 1..UNKNOWN).contains(&d.opens) && self.earnable(d, d.opens))
+    }
+
+    pub fn title(&self) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for drop in self.drops.iter().filter(|d| self.name == self.game.name && !d.claimed && d.ready()) {
+            if !names.contains(&drop.name.as_str()) {
+                names.push(&drop.name);
+            }
+        }
+        if names.is_empty() { self.name.clone() } else { names.join(", ") }
+    }
+
+    pub fn spot(&self, game: &str) -> &Game {
+        self.spots().iter().find(|g| g.id == game).unwrap_or(&self.game)
+    }
+
+    pub fn counts_in(&self, game: &str) -> bool {
+        self.spots().iter().any(|g| g.id == game)
     }
 
     pub fn need(&self, drop: &TimedDrop) -> u32 {
@@ -423,6 +540,37 @@ impl Campaign {
         drop.required.saturating_sub(drop.minutes) + before.map(|d| self.chain(d, depth - 1)).max().unwrap_or(0)
     }
 
+    pub fn watch(&mut self, target: &TimedDrop, minutes: u32, at: i64) -> Vec<String> {
+        let mut path = vec![target.id.clone()];
+        for n in 0..self.drops.len() {
+            let Some(drop) = path.get(n).and_then(|id| self.drops.iter().find(|d| d.id == *id)) else {
+                break;
+            };
+            let before =
+                self.drops.iter().filter(|d| !d.claimed && drop.after.contains(&d.id) && !path.contains(&d.id));
+            path.extend(before.map(|d| d.id.clone()).collect::<Vec<_>>());
+        }
+        let early = |d: &TimedDrop| self.need(d) - d.required.saturating_sub(d.minutes);
+        let early: HashMap<String, u32> = self.drops.iter().map(|d| (d.id.clone(), early(d))).collect();
+        let waits: Vec<String> = self.drops.iter().filter(|d| !d.claimed).map(|d| d.id.clone()).collect();
+        let mut done = Vec::new();
+        for drop in self.drops.iter_mut().filter(|d| !d.claimed && d.required > 0) {
+            let on_the_way = path.contains(&drop.id);
+            let open = !drop.needs_sub && drop.ready() && drop.starts_at.max(drop.opens) <= at;
+            if !on_the_way && (self.event || !open || drop.after.iter().any(|id| waits.contains(id))) {
+                continue;
+            }
+            let gained = if on_the_way { minutes.saturating_sub(early[&drop.id]) } else { minutes };
+            drop.minutes = drop.required.min(drop.minutes + gained);
+            if drop.full() {
+                done.push(drop.id.clone());
+                drop.take();
+                drop.opens = at + drop.every;
+            }
+        }
+        done
+    }
+
     pub fn next(&self, now: i64) -> Option<&TimedDrop> {
         self.drops.iter().filter(|d| self.earnable(d, now)).min_by_key(|d| self.need(d))
     }
@@ -432,36 +580,45 @@ impl Campaign {
     }
 
     fn first_end(&self, now: i64) -> i64 {
-        self.drops.iter().filter(|d| self.earnable(d, now)).map(|d| d.ends_at).min().unwrap_or(i64::MAX)
+        self.drops.iter().filter(|d| self.earnable(d, now)).map(|d| self.last(d, now)).min().unwrap_or(i64::MAX)
     }
 
     fn can_wait(&self, first: &Campaign, now: i64) -> bool {
         let whole = first.drops.iter().filter(|d| first.earnable(d, now)).map(|d| first.need(d)).max();
         let later = now + i64::from(whole.unwrap_or(0)) * 60;
-        self.drops.iter().filter(|d| self.earnable(d, now)).all(|d| self.earnable(d, later))
+        let fits = |d: &TimedDrop| later + i64::from(self.need(d)) * 60 <= self.last(d, now);
+        self.drops.iter().filter(|d| self.earnable(d, now)).all(|d| self.earnable(d, later) && fits(d))
     }
 
     pub fn spare(&self, now: i64) -> i64 {
         let open = self.drops.iter().filter(|d| self.earnable(d, now));
-        open.map(|d| (d.ends_at - now) / i64::from(self.need(d).max(1))).min().unwrap_or(i64::MAX)
+        open.map(|d| (self.last(d, now) - now) / i64::from(self.need(d).max(1))).min().unwrap_or(i64::MAX)
+    }
+
+    fn busy(&self, now: i64) -> bool {
+        self.event && self.timed().any(|d| d.started() && !d.claimed && d.ready() && (!d.skip || d.opens > now))
     }
 
     fn earnable(&self, drop: &TimedDrop, now: i64) -> bool {
         !drop.claimed
+            && (drop.started() || !self.busy(now))
+            && !drop.skip
             && drop.minutes < drop.required
             && !drop.needs_sub
-            && drop.starts_at <= now
-            && now + i64::from(self.need(drop)) * 60 <= drop.ends_at
-            && (self.linked != Some(false) || drop.free())
+            && drop.starts_at.max(drop.opens) <= now
+            && drop.ready()
+            && now + i64::from(self.need(drop)) * 60 <= drop.closes()
+            && (self.linked != Some(false) || self.event || drop.free())
     }
 }
 
-const CLAIM_TIME: i64 = 24 * 60 * 60;
+pub const CLAIM_TIME: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
 pub struct Claim {
     pub claim_id: String,
-    pub drop_id: String,
+    pub key: String,
+    pub day: Option<(u32, u32)>,
     pub name: String,
     pub game: String,
     pub image: String,
@@ -478,7 +635,8 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
         .filter_map(|(c, d)| {
             Some(Claim {
                 claim_id: d.claim_id.clone()?,
-                drop_id: d.id.clone(),
+                key: d.key(),
+                day: (d.done + 1 < d.times).then_some((d.done + 1, d.times)),
                 name: d.name.clone(),
                 game: c.game.name.clone(),
                 image: d.image().to_owned(),
@@ -492,8 +650,9 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
 }
 
 pub fn moved(before: &[Campaign], after: &Inventory) -> Vec<String> {
-    let minutes = |drop: &str| before.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or(0, |d| d.minutes);
-    let rose = |c: &&Campaign| c.drops.iter().any(|d| d.minutes > minutes(&d.id));
+    let far = |d: &TimedDrop| (d.done, d.minutes);
+    let was = |drop: &str| before.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or((0, 0), far);
+    let rose = |c: &&Campaign| c.drops.iter().any(|d| far(d) > was(&d.id));
     after.campaigns.iter().filter(rose).map(|c| c.id.clone()).collect()
 }
 
@@ -526,6 +685,34 @@ pub(crate) mod tests {
         assert!(named(&l, "DbD: Terrifier").allowed.is_empty());
         assert_eq!(named(&l, "MCS Madden Bowl Tiebreaks").allowed, ["henry_773", "dez805", "cobo760", "jmhtv_"]);
         assert_eq!(named(&l, "Holidays in Atreia").drops.len(), 7);
+    }
+    #[test]
+    fn announced_campaigns_are_known_and_wait_for_their_start() {
+        let mut v: Value = serde_json::from_slice(LIST).unwrap();
+        let soon = &mut v["games"][0]["rewards"][0];
+        let (id, start) = (soon["id"].as_str().unwrap().to_owned(), "2026-12-20T10:00:00Z");
+        (soon["status"], soon["startAt"]) = (json!("UPCOMING"), json!(start));
+        for drop in soon["timeBasedDrops"].as_array_mut().unwrap() {
+            drop["startAt"] = json!(start);
+        }
+        let all = parse_list(v.to_string().as_bytes()).unwrap();
+        let soon = all.iter().find(|c| c.id == id).unwrap();
+        assert_eq!((all.len(), soon.starts_at), (9, at(start)));
+        assert!(soon.next(*NOW).is_none() && soon.next(at(start)).is_some());
+    }
+    #[test]
+    fn a_reward_of_an_announced_campaign_does_not_hide_that_you_have_it() {
+        let mut list = parse_list(LIST).unwrap();
+        let mine = list.iter().position(|c| c.name == "Drop Rush: Season 25").unwrap();
+        let mut soon = list[mine].clone();
+        soon.id = "soon".into();
+        for drop in &mut soon.drops {
+            (drop.starts_at, drop.ends_at) = (*NOW + 3600, *NOW + 7200);
+        }
+        list.push(soon);
+        let a = merge(list, &inventory(), &HashMap::new());
+        assert!(named(&a, "Drop Rush: Season 25").drops[0].claimed);
+        assert!(a.last().unwrap().drops.iter().all(|d| !d.claimed));
     }
     #[test]
     fn one_broken_campaign_does_not_lose_the_others() {

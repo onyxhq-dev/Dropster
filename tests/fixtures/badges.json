@@ -1,0 +1,154 @@
+{
+ "badges": [
+  {
+   "setId": "charmander",
+   "versionId": "1",
+   "title": "Charmander",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/afe60f97-56d1-493d-a55c-2f1cec7aca7c/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "19f00aac-6679-4e10-b36c-881beb654e52",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": 3,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "charmeleon",
+   "versionId": "1",
+   "title": "Charmeleon",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/d9698627-aff7-434c-8002-1351b2c59984/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "3e7f0c98-893c-47a7-9044-1c61173b8f94",
+    "evolvesFrom": {
+     "setId": "charmander",
+     "versionId": "1"
+    },
+    "collection": {
+     "chestSize": null,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "munchlax",
+   "versionId": "1",
+   "title": "Munchlax",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/4163706b-00b8-44ac-8421-e398a5f66f2a/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": 3,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "pichu",
+   "versionId": "1",
+   "title": "Pichu",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/20f214cf-36b0-4b42-8992-3b769bcb0461/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "92f516f7-f6d5-4fa6-909a-48c5b94d2a43",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": null,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "pikachu",
+   "versionId": "1",
+   "title": "Pikachu",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/b9dd6905-474f-45d1-a4ff-8ba138208afc/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "3e7f0c98-893c-47a7-9044-1c61173b8f94",
+    "evolvesFrom": {
+     "setId": "pichu",
+     "versionId": "1"
+    },
+    "collection": {
+     "chestSize": null,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "piplup",
+   "versionId": "1",
+   "title": "Piplup",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/6e915083-f23b-4cd3-ab99-516e47b7229a/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "6486fb39-c89d-48bb-9523-61b45b0edc8a",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": null,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "psyduck",
+   "versionId": "1",
+   "title": "Psyduck",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/062343f5-b042-4347-b4e0-c488050eeecd/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": 3,
+     "completeAll": false
+    }
+   }
+  },
+  {
+   "setId": "slowpoke",
+   "versionId": "1",
+   "title": "Slowpoke",
+   "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/5290dd39-b20b-466f-8bbf-3c5bf5f9e362/3",
+   "requirement": {
+    "source": "DROPS",
+    "watchTimeOnly": true,
+    "requiredMinutes": 20,
+    "requiredSubs": 0,
+    "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
+    "evolvesFrom": null,
+    "collection": {
+     "chestSize": 3,
+     "completeAll": false
+    }
+   }
+  }
+ ]
+}

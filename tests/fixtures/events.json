@@ -1,0 +1,380 @@
+{
+ "campaigns": [
+  {
+   "id": "f7c29de9-627f-40d6-99a6-dc08f9011f8b",
+   "name": "Fallout 76: World Pets",
+   "brand": "",
+   "startsAt": "2026-12-01T17:00:00Z",
+   "endsAt": "2026-12-28T16:59:59.999Z",
+   "status": "ACTIVE",
+   "isSitewide": false,
+   "game": {
+    "displayName": "Fallout 76",
+    "id": "506246",
+    "slug": "fallout-76"
+   },
+   "image": {
+    "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/73fa9857-646b-43f2-a6c7-fd19704e093a.png"
+   },
+   "externalURL": "https://bethesda.net/",
+   "rewardGroups": [
+    {
+     "categories": [
+      {
+       "displayName": "Fallout 76",
+       "id": "506246",
+       "slug": "fallout-76"
+      }
+     ],
+     "id": "b258efa5-edd7-11f1-b415-0a58a9feac02",
+     "repeat": null,
+     "rewards": [
+      {
+       "id": "8f15122a-edd7-11f1-a130-0a58a9feac02",
+       "name": "World Pets Watch Drops 1",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/c7090b36-2a98-4f24-983b-886c9e699e5b.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 60,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "027ef9f8-bbb7-4e9f-90c6-81f94eea4fd2",
+   "name": "Pokémon Holiday Collection",
+   "brand": "Pokemon",
+   "startsAt": "2026-12-10T18:00:00Z",
+   "endsAt": "2027-01-01T06:00:00Z",
+   "status": "ACTIVE",
+   "isSitewide": true,
+   "image": {
+    "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/2189930a-d8df-4783-9b8a-e33f70c91701.png"
+   },
+   "externalURL": "https://help.twitch.tv/s/article/pokemon-chat-badges",
+   "rewardGroups": [
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "926f4b76-c55f-4cce-a4a3-3b9c49e0b631",
+     "repeat": null,
+     "rewards": [
+      {
+       "id": "993d88e3-7d02-4dbb-8ef3-31de3838980c",
+       "name": "Great Ball",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/3502c136-3f79-4a53-a52c-3c76595b6ec3.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 0,
+      "subsGoal": 2,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "6486fb39-c89d-48bb-9523-61b45b0edc8a",
+   "name": "Pokémon Holiday Collection",
+   "brand": "Pokemon",
+   "startsAt": "2026-12-10T18:00:00Z",
+   "endsAt": "2027-01-01T06:00:00Z",
+   "status": "ACTIVE",
+   "isSitewide": true,
+   "image": {
+    "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/cf79ef47-7969-443e-b4a9-09e01a87bb77.png"
+   },
+   "externalURL": "https://help.twitch.tv/s/article/pokemon-chat-badges",
+   "rewardGroups": [
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "25f33753-3118-451a-9344-47a24e5acc6f",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "1f3b6593-ca27-4134-936a-c144944dbf8f",
+       "name": "Poké Ball",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/d4245a28-cef5-49dd-b4eb-3e1a7256f2e7.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "3e7f0c98-893c-47a7-9044-1c61173b8f94",
+   "name": "Pokemon Evolutions",
+   "brand": "",
+   "startsAt": "2026-10-16T17:00:00Z",
+   "endsAt": "2027-01-30T22:59:59.999Z",
+   "status": "ACTIVE",
+   "isSitewide": true,
+   "image": {
+    "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/b6842090-ad12-450b-9a3d-79f53caeb19b.png"
+   },
+   "externalURL": "https://help.twitch.tv/s/article/pokemon-chat-badges",
+   "rewardGroups": [
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "574a2f66-b3b0-11f1-937c-0a58a9feac02",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "80c2625f-b3b0-11f1-b4f9-0a58a9feac02",
+       "name": "Charmeleon",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/db620bb9-fa93-4f31-b6be-d52fa703fa3f.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    },
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "7ffcdd67-b7a0-11f1-99c5-0a58a9feac02",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "6fa2245b-b7a0-11f1-b1c3-0a58a9feac02",
+       "name": "Pikachu",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/91d1dbf3-5186-42b5-a2e2-61787dce8c8d.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "5d5b49b2-0522-4e40-910a-787248c32b5d",
+   "name": "Pokémon Holiday Collection",
+   "brand": "Pokemon",
+   "startsAt": "2026-12-10T18:00:00Z",
+   "endsAt": "2027-01-31T06:00:00Z",
+   "status": "ACTIVE",
+   "isSitewide": true,
+   "image": {
+    "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/21cd725f-557a-4127-ab77-57586a683e3b.png"
+   },
+   "externalURL": "https://help.twitch.tv/s/article/pokemon-chat-badges",
+   "rewardGroups": [
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "026f921d-965d-41fa-81c2-60dce4680d62",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "993d88e3-7d02-4dbb-8ef3-31de3838980c",
+       "name": "Great Ball",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/3502c136-3f79-4a53-a52c-3c76595b6ec3.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    },
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "75dbbcd8-b527-4295-92fd-d78a7145ad5e",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "993d88e3-7d02-4dbb-8ef3-31de3838980c",
+       "name": "Great Ball",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/3502c136-3f79-4a53-a52c-3c76595b6ec3.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    },
+    {
+     "categories": [
+      {
+       "displayName": "Pokémon UNITE",
+       "id": "518379",
+       "slug": "pokemon-unite"
+      },
+      {
+       "displayName": "Pokémon GO",
+       "id": "490655",
+       "slug": "pokemon-go"
+      },
+      {
+       "displayName": "Just Chatting",
+       "id": "509658",
+       "slug": "just-chatting"
+      }
+     ],
+     "id": "8f27f741-4744-4593-9ae6-51ba73fb0d2f",
+     "repeat": {
+      "everyHours": 24,
+      "times": 3
+     },
+     "rewards": [
+      {
+       "id": "993d88e3-7d02-4dbb-8ef3-31de3838980c",
+       "name": "Great Ball",
+       "thumbnailImage": {
+        "image1xURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/3502c136-3f79-4a53-a52c-3c76595b6ec3.png"
+       }
+      }
+     ],
+     "unlockRequirements": {
+      "minuteWatchedGoal": 20,
+      "subsGoal": 0,
+      "eventTriggerGoal": 0,
+      "turboSubsGoal": 0
+     }
+    }
+   ]
+  }
+ ]
+}
