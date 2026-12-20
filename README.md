@@ -1,6 +1,9 @@
-<p align="center"><img src="web/icon.svg" width="120" alt=""></p>
-
-<h1 align="center">Dropster</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.svg">
+    <img src=".github/logo-light.svg" width="440" alt="Dropster">
+  </picture>
+</h1>
 
 <p align="center">Watches Twitch streams for you and collects the drops.<br>One tiny container with its own web page. No browser, no video.</p>
 
@@ -119,10 +122,10 @@ The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops
 ## Fine tuning
 
 - Campaigns, the three dots next to a game: make it a favorite, never mine it, or leave out single campaigns and rewards.
-- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops.
+- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops. Type a part of a name and pick the channel.
 - Mining, Show the plan: what gets mined when, and which drops won't finish in time.
 - Activity, Statistics: drops, hours and channel points per week. The bonus chests of the watched channel are opened by themselves. Days follow the time zone of the container, set `TZ` if they are off.
-- Activity, Codes: rewards that are codes, ready to copy.
+- Activity, Codes: rewards that are codes, with their game and a button that copies the code and opens the website where you redeem it.
 - Settings, General: accent color, and a backup of games and settings as one file.
 
 ## Messages

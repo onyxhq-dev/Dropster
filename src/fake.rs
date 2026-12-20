@@ -50,6 +50,7 @@ pub struct Event {
     pub full: bool,
     pub paid: bool,
     pub balls: u32,
+    pub site: &'static str,
 }
 
 impl Event {
@@ -73,6 +74,8 @@ pub struct World {
     pub signals: Vec<Value>,
     pub no_page: bool,
     pub codes: Vec<String>,
+    pub code_link: &'static str,
+    pub torn: bool,
     pub events_status: u16,
     pub form: &'static str,
     pub hidden: bool,
@@ -126,6 +129,8 @@ impl World {
             events_status: 200,
             form: "",
             hidden: false,
+            code_link: "",
+            torn: false,
             mail_status: 204,
             user: "42",
             ..World::default()
@@ -174,23 +179,26 @@ impl World {
 
     fn rewards(&self) -> Value {
         let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
-        let place = |p: &String| json!({"id": format!("id-{p}"), "displayName": p, "slug": p.to_lowercase()});
+        let place = |p: &String| json!({"id": format!("id-{p}"), "name": p, "slug": p.to_lowercase()});
         let all = self.events.iter().filter(|_| !self.hidden).map(|e| {
             let group = |n: u32| {
                 json!({"id": e.group(n), "categories": e.places.iter().map(place).collect::<Vec<_>>(),
                     "repeat": (e.times > 1).then(|| json!({"everyHours": 24, "times": e.times})),
-                    "rewards": [{"id": "ball", "name": format!("Ball {}", e.name)}], "unlockRequirements": {"minuteWatchedGoal": 20}})
+                    "rewardIds": ["ball"], "requirement": {"requiredMinutes": 20, "requiredSubs": 0}})
             };
             json!({
-                "id": format!("event-{}", e.name), "name": e.name, "startsAt": time(0), "endsAt": time(e.ends),
-                "rewardGroups": (0..e.balls.max(1)).map(group).collect::<Vec<_>>(),
+                "id": format!("event-{}", e.name), "name": e.name, "startAt": time(0), "endAt": time(e.ends),
+                "game": e.places.first().filter(|_| !e.site.is_empty()).map(place),
+                "rewards": [{"id": "ball", "name": format!("Ball {}", e.name), "redemptionUrl": e.site}],
+                "groups": (0..e.balls.max(1)).map(group).collect::<Vec<_>>(),
             })
         });
-        json!({"campaigns": all.collect::<Vec<_>>()})
+        let all: Vec<Value> = all.collect();
+        json!({"campaigns": if self.torn { vec![json!({"title": "another shape"})] } else { all }})
     }
 
     fn badges(&self) -> Value {
-        let all = self.events.iter().map(|e| {
+        let all = self.events.iter().filter(|e| e.site.is_empty()).map(|e| {
             let before = (!e.after.is_empty()).then(|| json!({"setId": e.after, "versionId": "1"}));
             json!({"setId": format!("badge-{}", e.name), "versionId": "1", "title": format!("Ball {}", e.name),
                 "requirement": {"campaignId": format!("event-{}", e.name), "watchTimeOnly": true, "requiredMinutes": 20, "evolvesFrom": before}})
@@ -426,12 +434,28 @@ impl World {
             "Codes" => {
                 let one = |body: &String| {
                     json!({"node": {"type": "quests_viewer_reward_campaign_earned_code", "createdAt": "2026-12-19T10:00:00Z",
-                        "thumbnailURL": "https://static-cdn.jtvnw.net/x.png", "body": body}})
+                        "thumbnailURL": "https://static-cdn.jtvnw.net/x.png", "body": body, "actions": [{"url": self.code_link}]}})
                 };
                 let badge = json!({"node": {"type": "quests_viewer_reward_campaign_earned_badge", "createdAt": "2026-12-19T10:00:00Z",
                     "thumbnailURL": "", "body": "You have earned a badge: One!"}});
                 let edges: Vec<Value> = self.codes.iter().map(one).chain([badge]).collect();
                 json!({"currentUser": {"notifications": {"edges": edges}}})
+            }
+            "Search" => {
+                let one = |login: &str, followers: u32, live: bool| {
+                    json!({"login": login, "displayName": login.to_uppercase(), "followers": {"totalCount": followers},
+                        "stream": live.then(|| json!({"id": "1"})), "profileImageURL": format!("https://static-cdn.jtvnw.net/{login}.png")})
+                };
+                let near = [one("kaicenat", 22_000_000, false), one("kaise", 310_000, false), one("kai", 5, false)];
+                let typed = [one("2xrakai", 3_000_000, true), one("caseoh_", 9_000_000, false)];
+                let far = [
+                    one("kaicenat", 22_000_000, false),
+                    one("koivtuber", 939, true),
+                    one("xkaix", 400_000, false),
+                    json!({}),
+                ];
+                let typed = typed.map(|n| json!({"node": {"content": {"user": n}}}));
+                json!({"near": {"edges": near.map(|n| json!({"node": n}))}, "typed": {"edges": [typed[0], typed[1], {"node": {"content": {}}}]}, "far": {"channels": {"edges": far.map(|n| json!({"item": n}))}}})
             }
             "Favorites" => {
                 let one = |login: &Value| {
@@ -490,6 +514,11 @@ impl World {
                     self.mail.push(format!("{host} {}", String::from_utf8_lossy(body)));
                 }
                 (self.mail_status, String::new())
+            }
+            "raw.githubusercontent.com"
+                if path != format!("/raw.githubusercontent.com/SunkwiBOT/twitch-drops-api/main/{file}") =>
+            {
+                (404, String::new())
             }
             "raw.githubusercontent.com" if !self.events.is_empty() && file != "drops.json" => {
                 ok(if file == "rewards.json" { self.rewards() } else { self.badges() })

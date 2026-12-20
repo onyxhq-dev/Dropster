@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,8 +10,8 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tokio::time::sleep;
 
-use crate::account::{Account, identity};
-use crate::campaign::{Campaign, Channel, Inventory, now, parse_inventory, parse_list, picture, seconds};
+use crate::account::{Account, TV, identity, new_device_id};
+use crate::campaign::{Campaign, Channel, Inventory, now, parse_inventory, parse_list, picture, seconds, site};
 use crate::error::{Error, Result};
 use crate::event::parse_events;
 use crate::http::{Answer, Http};
@@ -31,7 +32,9 @@ const LINKS: &str = "query Links($logins: [String!]) { users(logins: $logins) { 
 const FAVORITES: &str = "query Favorites($logins: [String!]) { users(logins: $logins) { login stream { id } broadcastSettings { game { id } } channel { viewerDropCampaigns { id } } } }";
 const POINTS: &str = "query Points($login: String!) { channel(name: $login) { id self { communityPoints { balance availableClaim { id } } } } }";
 const OPEN_CHEST: &str = "mutation OpenChest($input: ClaimCommunityPointsInput!) { claimCommunityPoints(input: $input) { currentPoints error { code } } }";
-const CODES: &str = "query Codes { currentUser { notifications(first: 100, language: \"en\") { edges { node { type createdAt body thumbnailURL } } } } }";
+const CODES: &str = "query Codes { currentUser { notifications(first: 100, language: \"en\") { edges { node { type createdAt body thumbnailURL actions { url } } } } } }";
+const SEARCH: &str = "query Search($name: String!) { near: searchUsers(userQuery: $name, first: 20) { edges { node { ...Who } } } typed: searchSuggestions(queryFragment: $name, requestID: \"search\", withOfflineChannelContent: true) { edges { node { content { ... on SearchSuggestionChannel { user { ...Who } } } } } } far: searchFor(userQuery: $name, platform: \"web\", target: {index: CHANNEL}) { channels { edges { item { ...Who } } } } } fragment Who on User { login displayName profileImageURL(width: 50) followers { totalCount } stream { id } }";
+const MOST_FOUND: usize = 8;
 const STANDING: &str = "query Events($login: String!) { currentUser { selectedBadge { setID version } inventory { viewerRewardDropCampaignsInProgress { id rewardGroups { id self { status currentMinutesWatched grantCount nextEligibleAt currentWindow { expiresAt } } } } completedRewardCampaigns { id } } } channelViewer(userLogin: $login, channelLogin: $login) { earnedBadges { setID version } } }";
 const MOST_LOGINS: usize = 100;
 
@@ -42,6 +45,7 @@ const DROPS: &str = "cache/campaigns.json";
 const EVENTS: &str = "cache/rewards.json";
 const BADGES: &str = "cache/badges.json";
 const OLD: i64 = 60 * 60;
+const SILENT: i64 = 24 * 60 * 60;
 const NET_PAUSE: i64 = 10;
 pub const LIST_PAUSE: i64 = 5 * 60;
 const LONGEST_WAIT: u32 = 3600;
@@ -66,6 +70,47 @@ pub struct Voucher {
     pub name: String,
     pub code: String,
     pub image: String,
+    pub game: String,
+    pub link: String,
+}
+
+#[derive(Serialize)]
+pub struct Found {
+    pub login: String,
+    pub name: String,
+    pub image: String,
+    pub followers: u64,
+    pub live: bool,
+}
+
+pub fn login_in(text: &str) -> String {
+    text.trim().rsplit('/').next().unwrap_or_default().trim_start_matches('@').to_lowercase()
+}
+
+pub async fn search(http: &Http, text: &str) -> Result<Vec<Found>> {
+    let name: String = login_in(text).chars().take(25).collect();
+    if name.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = json!({"operationName": "Search", "query": SEARCH, "variables": {"name": name}}).to_string();
+    let headers = identity(TV, &new_device_id());
+    http.turn(PACE).await;
+    let (status, answer) = http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await?;
+    let answer = check_answer("Search", status, &answer)?;
+    let edges = |list: &Value| list["edges"].as_array().cloned().unwrap_or_default();
+    let near = edges(&answer["data"]["near"]).into_iter().map(|mut e| e["node"].take());
+    let typed = edges(&answer["data"]["typed"]).into_iter().map(|mut e| e["node"]["content"]["user"].take());
+    let far = edges(&answer["data"]["far"]["channels"]).into_iter().map(|mut e| e["item"].take());
+    let mut found: Vec<Found> = Vec::new();
+    for user in near.chain(typed).chain(far).filter_map(|u| read_found(&u)) {
+        let fits = user.login.contains(&name) || user.name.to_lowercase().contains(&name);
+        if fits && !found.iter().any(|f| f.login == user.login) {
+            found.push(user);
+        }
+    }
+    found.sort_by_key(|f| (f.login != name, Reverse(f.followers)));
+    found.truncate(MOST_FOUND);
+    Ok(found)
 }
 
 pub struct Twitch {
@@ -300,17 +345,31 @@ fn read_spade(page: &str) -> Option<String> {
     found.starts_with("https://").then(|| found.to_owned())
 }
 
+fn read_found(user: &Value) -> Option<Found> {
+    let login = user["login"].as_str()?;
+    Some(Found {
+        login: login.to_owned(),
+        name: user["displayName"].as_str().unwrap_or(login).to_owned(),
+        image: picture(user["profileImageURL"].as_str().map(str::to_owned)),
+        followers: user["followers"]["totalCount"].as_u64().unwrap_or(0),
+        live: user["stream"].is_object(),
+    })
+}
+
 fn read_code(node: &Value) -> Option<Voucher> {
     let body = node["body"].as_str().filter(|_| node["type"].as_str().is_some_and(|t| t.ends_with("_earned_code")))?;
     let known = body
         .split_once("! Click here to redeem:")
         .and_then(|(name, code)| Some((name.split_once(':')?.1.trim(), code.trim().trim_end_matches('.'))));
     let (name, code) = known.unwrap_or((body, ""));
+    let links = node["actions"].as_array();
     Some(Voucher {
         at: node["createdAt"].as_str().and_then(seconds)?,
         name: name.to_owned(),
         code: code.to_owned(),
         image: picture(node["thumbnailURL"].as_str().map(str::to_owned)),
+        game: String::new(),
+        link: links.into_iter().flatten().find_map(|a| site(a["url"].as_str())).unwrap_or_default(),
     })
 }
 
@@ -341,6 +400,7 @@ pub struct List {
     all: Vec<Campaign>,
     turn: u32,
     read: i64,
+    heard: i64,
     next: i64,
     failed: bool,
     copied: bool,
@@ -348,8 +408,16 @@ pub struct List {
 
 impl List {
     pub fn load(dir: &Path) -> List {
-        let mut list =
-            List { dir: dir.to_owned(), all: Vec::new(), turn: 0, read: 0, next: 0, failed: false, copied: false };
+        let mut list = List {
+            dir: dir.to_owned(),
+            all: Vec::new(),
+            turn: 0,
+            read: 0,
+            heard: 0,
+            next: 0,
+            failed: false,
+            copied: false,
+        };
         match parse_list(&list.stored(DROPS)) {
             Ok(drops) => {
                 let written = std::fs::metadata(dir.join(DROPS)).and_then(|file| file.modified()).ok();
@@ -379,6 +447,10 @@ impl List {
         let new = *seen != self.turn;
         *seen = self.turn;
         new.then(|| self.all.clone())
+    }
+
+    pub fn silent(&self, now: i64) -> bool {
+        self.heard > 0 && now - self.heard > SILENT
     }
 
     pub async fn fetch(&mut self, http: &Http, now: i64, seen: &mut u32) -> Result<Option<Vec<Campaign>>> {
@@ -412,7 +484,9 @@ impl List {
                 }
             }
         }
-        self.ask_events(http).await;
+        if self.ask_events(http).await || self.heard == 0 {
+            self.heard = now;
+        }
         Ok(pause)
     }
 
@@ -441,22 +515,30 @@ impl List {
         Ok(())
     }
 
-    async fn ask_events(&mut self, http: &Http) {
-        let mut new = false;
+    async fn ask_events(&mut self, http: &Http) -> bool {
+        let (mut new, mut heard) = (false, true);
         for name in [EVENTS, BADGES] {
-            if let Ok(Some(answer)) = self.get(http, &format!("{COPY}/{name}"), name).await {
-                let events = match name {
-                    EVENTS => parse_events(&answer.body, b""),
-                    _ => parse_events(&self.stored(EVENTS), &answer.body),
-                };
-                new |= events.is_ok() && self.keep(name, &answer).is_ok();
-            }
+            let address = format!("{COPY}/{}", name.trim_start_matches("cache/"));
+            let answer = match self.get(http, &address, name).await {
+                Ok(Some(answer)) => answer,
+                unchanged => {
+                    heard &= unchanged.is_ok();
+                    continue;
+                }
+            };
+            let events = match name {
+                EVENTS => parse_events(&answer.body, b""),
+                _ => parse_events(&self.stored(EVENTS), &answer.body),
+            };
+            let kept = events.is_ok() && self.keep(name, &answer).is_ok();
+            (new, heard) = (new | kept, heard & kept);
         }
         if new && let Ok(events) = parse_events(&self.stored(EVENTS), &self.stored(BADGES)) {
             self.all.retain(|c| !c.event);
             self.join(events);
             self.turn += 1;
         }
+        heard
     }
 
     fn join(&mut self, mut events: Vec<Campaign>) {
@@ -601,7 +683,7 @@ mod tests {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
         world.copies.insert("rewards.json", text(crate::event::tests::EVENTS));
         world.copies.insert("badges.json", text(crate::event::tests::BADGES));
-        world.copies.insert("drops.json", text(crate::campaign::tests::LIST));
+        world.copies.insert("drops.json", text(crate::campaign::tests::COPY));
         let world = std::sync::Arc::new(std::sync::Mutex::new(world));
         let http = Http::fake(crate::fake::serve(&world).await);
         (world, http, crate::account::tests::temp_dir())
@@ -679,6 +761,67 @@ mod tests {
         world.lock().unwrap().list_status = 200;
         let again = list.fetch(&http, now + 2 * DAY, &mut seen).await.unwrap().unwrap();
         assert_eq!(again.len() - events(&again), 1);
+    }
+
+    #[tokio::test]
+    async fn events_that_cannot_be_read_stay_and_are_reported_after_a_day() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        assert!(!list.silent(now));
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        assert_eq!((events(&list.all), list.silent(now)), (5, false));
+        let good = world.lock().unwrap().copies["rewards.json"].clone();
+        world.lock().unwrap().copies.insert("rewards.json", good.replace("endAt", "finish"));
+        for (later, silent) in [(3600, false), (DAY - 60, false), (DAY + 60, true)] {
+            list.fetch(&http, now + later, &mut seen).await.unwrap();
+            assert_eq!((events(&list.all), list.silent(now + later)), (5, silent), "{later}");
+        }
+        assert_eq!(events(&List::load(&dir).all), 5);
+        world.lock().unwrap().copies.insert("rewards.json", good);
+        list.fetch(&http, now + DAY + 3600, &mut seen).await.unwrap();
+        assert!(!list.silent(now + DAY + 3600));
+    }
+
+    #[test]
+    fn a_code_brings_its_own_link_when_twitch_gives_one() {
+        let link = |actions: Value| {
+            read_code(&json!({"type": "x_earned_code", "createdAt": "2026-12-19T10:00:00Z", "actions": actions,
+                "body": "You received a reward for : Blue Suit! Click here to redeem: ABCD."}))
+            .unwrap()
+            .link
+        };
+        let one = |address: &str| link(json!([{"url": address}]));
+        assert_eq!(one("https://shop.example/r?c=ABCD"), "https://shop.example/r?c=ABCD");
+        assert_eq!(
+            link(json!([{"url": "https://www.twitch.tv/"}, {"url": "https://shop.example/"}])),
+            "https://shop.example/"
+        );
+        for no in
+            ["https://www.twitch.tv/drops/inventory", "https://twitch.tv", "http://shop.example/", "/inventory", ""]
+        {
+            assert_eq!(one(no), "", "{no}");
+        }
+        for no in [Value::Null, json!([]), json!([{}]), json!("https://shop.example/")] {
+            assert_eq!(link(no.clone()), "", "{no}");
+        }
+    }
+
+    #[tokio::test]
+    async fn channels_are_found_by_a_part_of_their_name_without_the_login() {
+        let (world, http, _) = offered().await;
+        let found = search(&http, " @KAI ").await.unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.login.as_str()).collect();
+        assert_eq!(names, ["kai", "kaicenat", "2xrakai", "xkaix", "kaise"]);
+        let rakai = &found[2];
+        assert_eq!((rakai.name.as_str(), rakai.followers, rakai.live), ("2XRAKAI", 3_000_000, true));
+        assert_eq!(rakai.image, "https://static-cdn.jtvnw.net/2xrakai.png");
+        assert_eq!(search(&http, "https://www.twitch.tv/KaiCenat").await.unwrap().len(), 1);
+        for none in ["", "  ", "https://www.twitch.tv/"] {
+            assert!(search(&http, none).await.unwrap().is_empty());
+        }
+        let world = world.lock().unwrap();
+        assert!(world.log.iter().filter(|(what, _)| what.contains("Search")).all(|(_, signed)| !signed));
+        assert_eq!(world.asked("Search"), 2);
     }
 
     #[tokio::test]

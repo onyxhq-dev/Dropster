@@ -844,13 +844,19 @@ function copy(text) {
   toast(ok ? t('Copied') : t('Copying did not work. Select the text yourself.'));
 }
 
+function redeem(code) {
+  const a = code.link && link(t('Redeem on {}', new URL(code.link).hostname.replace(/^www\./, '')), code.link, 'small main');
+  if (a && code.code) a.addEventListener('click', () => copy(code.code));
+  return a;
+}
+
 function codes() {
   const list = S.codes ?? [];
   return h('div', { class: 'codes' },
-    h('p', { class: 'dim' }, t('Some rewards are codes you enter in the game or on its website. Older ones are in your inventory on Twitch.')),
+    h('p', { class: 'dim' }, t('Some rewards are codes you enter in the game or on its website. Redeem copies the code and opens that website. Older ones are in your inventory on Twitch.')),
     list.length ? h('ul', { class: 'games' }, list.map(c => h('li', {}, picture(c.image, 'cover pic', true),
-      h('div', {}, h('b', {}, c.name), c.code && h('code', {}, c.code), h('small', {}, day(c.at))),
-      c.code && button(t('Copy'), () => copy(c.code), 'small', 'code' + c.code))))
+      h('div', {}, h('b', {}, c.name), c.code && h('code', {}, c.code), h('small', {}, [c.game, day(c.at)].filter(Boolean).join(', '))),
+      h('div', { class: 'do' }, redeem(c), c.code && button(t('Copy'), () => copy(c.code), 'small', 'code' + c.code)))))
       : h('p', { class: 'empty' }, t('No codes yet.')),
     h('div', { class: 'acts' }, link(t('Open the inventory on Twitch'), 'https://www.twitch.tv/drops/inventory', 'act low')));
 }
@@ -1016,7 +1022,71 @@ function crewPart() {
   ];
 }
 
+function finder(input, list) {
+  let [timer, turn, at] = [0, 0, -1];
+  const box = h('ul', { id: 'found', class: 'found', role: 'listbox', 'aria-label': input.placeholder, hidden: true });
+  const rows = () => [...box.querySelectorAll('[role=option]')];
+  const mark = to => {
+    at = to;
+    rows().forEach((row, n) => row.setAttribute('aria-selected', n === at));
+    input.setAttribute('aria-activedescendant', rows()[at]?.id ?? '');
+    rows()[at]?.scrollIntoView({ block: 'nearest' });
+  };
+  const show = open => {
+    box.hidden = !open;
+    input.setAttribute('aria-expanded', open);
+    mark(-1);
+    if (open) box.scrollIntoView({ block: 'nearest' });
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    turn++;
+    show(false);
+  };
+  const pick = async name => {
+    stop();
+    if (await tell({ do: 'wish', list, name, on: true })) input.value = '';
+  };
+  const row = (c, n) => h('li', { id: 'found' + n, role: 'option', 'aria-selected': 'false', onclick: () => pick(c.login) },
+    picture(c.image, 'face'),
+    h('div', {}, h('b', {}, c.name), c.name.toLowerCase() !== c.login && h('small', {}, c.login)),
+    h('span', { class: 'dim num' }, t('{} followers', c.followers.toLocaleString(local, { notation: 'compact' }))),
+    c.live ? h('i', { role: 'img', 'aria-label': t('Live'), title: t('Live') }) : h('span'));
+  const look = async () => {
+    const mine = ++turn;
+    const all = await ask('/api/search', JSON.stringify(input.value.trim())).then(JSON.parse).catch(() => null);
+    if (mine !== turn) return;
+    const fresh = all?.filter(c => !S[list].includes(c.login));
+    box.replaceChildren(...(fresh?.length ? fresh.map(row) : [h('li', { class: 'dim' }, t('No channel found'))]));
+    show(!!all && (fresh.length > 0 || !all.length));
+  };
+  const keys = {
+    ArrowDown: () => mark((at + 1) % rows().length),
+    ArrowUp: () => mark((at > 0 ? at : rows().length) - 1),
+    Enter: () => rows()[at].click(),
+    Escape: stop,
+  };
+  box.addEventListener('mousedown', e => e.preventDefault());
+  input.addEventListener('blur', stop);
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    if (input.value.trim().length < 2) return stop();
+    timer = setTimeout(look, 250);
+  });
+  input.addEventListener('keydown', e => {
+    if (box.hidden || !keys[e.key] || (e.key !== 'Escape' && !rows().length) || (e.key === 'Enter' && at < 0)) return;
+    e.preventDefault();
+    keys[e.key]();
+  });
+  return box;
+}
+
 function wishes(list, title, text, label, games) {
+  const find = list === 'streamers';
+  const input = h('input', {
+    type: 'text', name: 'name', placeholder: label, 'aria-label': label, list: games && 'all-games', autocomplete: 'off', data: { key: 'wish' + list },
+    ...(find && { role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'found', spellcheck: 'false', autocapitalize: 'none' }),
+  });
   return [
     h('h2', {}, title), h('p', { class: 'dim' }, text),
     h('form', {
@@ -1026,8 +1096,7 @@ function wishes(list, title, text, label, games) {
         const name = new FormData(form).get('name').trim();
         if (name && (await tell({ do: 'wish', list, name, on: true }))) form.reset();
       },
-    }, h('input', { type: 'text', name: 'name', placeholder: label, 'aria-label': label, list: games && 'all-games', autocomplete: 'off', data: { key: 'wish' + list } }),
-      h('button', { class: 'act low' }, t('Add'))),
+    }, input, h('button', { class: 'act low' }, t('Add')), find && finder(input, list)),
     S[list].length > 0 && h('ul', { class: 'chips' }, S[list].map(name => h('li', {}, name, h('button', {
       type: 'button', title: t('Remove'), 'aria-label': `${t('Remove')}: ${name}`, data: { key: list + name }, onclick: () => tell({ do: 'wish', list, name, on: false }),
     }, icon('remove'))))),
@@ -1350,7 +1419,7 @@ setInterval(() => {
 function gate({ closed, refused }) {
   $('app').hidden = true;
   $('gate').hidden = false;
-  const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Dropster'));
+  const brand = h('p', { class: 'brand', role: 'img', 'aria-label': 'Dropster' }, h('span', {}, 'Dr'), h('i'), h('span', {}, 'pster'));
   if (closed) {
     $('gate').replaceChildren(brand, h('h1', {}, closed.includes('openssl') ? t('Dropster needs a real key') : t('The saved data cannot be opened')), h('p', {}, said(closed)),
       h('p', {}, closed.includes('openssl') ? t('Put a key like that into DATA_KEY in the settings of the container, or leave DATA_KEY empty to save without encryption. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.') : closed.includes('cannot be moved') ? t('Make sure the data folder can be written and that no file named config or logs is in it. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.') : closed.startsWith('DATA_KEY') ? t('Correct DATA_KEY in the settings of the container and start Dropster again. If the key is lost, empty the data folder and sign in again. Nothing is mined until then, and nothing saved is changed or deleted.') : t('Make sure the data folder can be written and has free space. Put a damaged file back from a backup or delete it, what was in it is then gone. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.')));

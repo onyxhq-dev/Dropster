@@ -231,8 +231,9 @@
   "Top games": "Juegos principales",
   "Copy": "Copiar",
   "Copied": "Copiado",
+  "Redeem on {}": "Canjear en {}",
   "Copying did not work. Select the text yourself.": "No se pudo copiar. Selecciona el texto tú mismo.",
-  "Some rewards are codes you enter in the game or on its website. Older ones are in your inventory on Twitch.": "Algunas recompensas son códigos que se introducen en el juego o en su web. Los más antiguos están en tu inventario de Twitch.",
+  "Some rewards are codes you enter in the game or on its website. Redeem copies the code and opens that website. Older ones are in your inventory on Twitch.": "Algunas recompensas son códigos que se introducen en el juego o en su web. Canjear copia el código y abre esa web. Los más antiguos están en tu inventario de Twitch.",
   "No codes yet.": "Aún no hay códigos.",
   "Open the inventory on Twitch": "Abrir el inventario en Twitch",
   "Schedule": "Horario",
@@ -270,6 +271,9 @@
   "Favorite streamers": "Streamers favoritos",
   "When one of them is live with the right drops, that channel is watched first.": "Cuando uno de ellos está en directo con los drops adecuados, ese canal se ve primero.",
   "Name on Twitch": "Nombre en Twitch",
+  "{} followers": "{} seguidores",
+  "No channel found": "Ningún canal encontrado",
+  "Live": "En directo",
   "Never mine these games": "No minar nunca estos juegos",
   "The automatic modes leave them out. You can still start them by hand.": "Los modos automáticos los omiten. Aun así puedes iniciarlos a mano."
  },
@@ -369,6 +373,7 @@
   "{} cannot be reached for messages": "No se puede contactar con {} para los mensajes",
   "The password needs at least 8 characters": "La contraseña necesita al menos 8 caracteres",
   "The password is set in the settings of the container": "La contraseña está puesta en los ajustes del contenedor",
-  "Without a password Dropster only opens with the IP address of the server": "Sin contraseña, Dropster solo se abre con la dirección IP del servidor"
+  "Without a password Dropster only opens with the IP address of the server": "Sin contraseña, Dropster solo se abre con la dirección IP del servidor",
+  "The Twitch events could not be read for a day, Dropster may need an update": "Los eventos de Twitch no se han podido leer durante un día, puede que Dropster necesite una actualización"
  }
 }

@@ -17,7 +17,7 @@ use crate::http::Http;
 use crate::letter::{About, Letters, words};
 use crate::progress::{Reached, Tracker};
 use crate::store::{Kind, Mode, Rest, Settings, Store};
-use crate::twitch::{Friend, LIST_PAUSE, Show, Twitch, Voucher};
+use crate::twitch::{Friend, LIST_PAUSE, Show, Twitch, Voucher, login_in};
 use crate::watch::{Poll, Watch};
 
 const REFRESH: i64 = 30 * 60;
@@ -42,7 +42,8 @@ const MOST_STREAMERS: usize = 50;
 const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const FRIENDS: i64 = 60;
-const PRIVATE: [&str; 6] = ["login", "claimed", "pick", "paused", "told", "awake"];
+const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
+const PRIVATE: [&str; 7] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem"];
 const MOST_ASKED: usize = 10;
 const POLL_TRIES: u32 = 3;
 const LIST_BUSY: u32 = 3;
@@ -207,6 +208,7 @@ pub struct Miner {
     friends: Vec<Friend>,
     friends_at: i64,
     codes: Vec<Voucher>,
+    silent: bool,
     signal_at: i64,
     rests: bool,
     mail: VecDeque<(String, String)>,
@@ -269,6 +271,7 @@ impl Miner {
             friends: Vec::new(),
             friends_at: 0,
             codes: Vec::new(),
+            silent: false,
             signal_at: 0,
             rests: false,
             mail: VecDeque::new(),
@@ -600,6 +603,7 @@ impl Miner {
             return Err(Error::Wait(LIST_BUSY));
         };
         let found = shared.fetch(&self.http, now, &mut self.turn).await;
+        let silent = shared.silent(now);
         drop(shared);
         let list = match found {
             Ok(list) => list,
@@ -610,9 +614,14 @@ impl Miner {
             Err(Error::Net(_)) => return Err(Error::Net("campaign list".into())),
             Err(e) => return Err(e),
         };
+        if silent && !self.silent {
+            self.store.note(now, Kind::Problem, EVENTS_SILENT);
+        }
+        self.silent = silent;
         if let Some(list) = list {
             self.public = list;
             self.rebuild();
+            self.place_codes();
             (self.choose.due, self.link.due) = (now, now);
             if let Some(inventory) = &self.inventory
                 && self.public.iter().any(|c| c.event && !inventory.campaigns.iter().any(|k| k.id == c.id))
@@ -707,6 +716,7 @@ impl Miner {
         }
         if ask && let Ok(codes) = twitch.codes().await {
             self.codes = codes;
+            self.place_codes();
         }
 
         let open = |id: &String| {
@@ -802,6 +812,31 @@ impl Miner {
             while !drop.claimed && self.store.settings.claimed.contains_key(&drop.key()) {
                 drop.take();
             }
+        }
+    }
+
+    fn place_codes(&mut self) {
+        let (known, mut new) = (&mut self.store.settings.redeem, false);
+        for code in &mut self.codes {
+            let prize = |c: &Campaign| {
+                let mut all = c.drops.iter().flat_map(|d| &d.rewards);
+                let named = all.clone().find(|r| same(&r.name, &code.name));
+                let link = &named.or_else(|| all.next().filter(|_| same(&c.name, &code.name)))?.link;
+                Some((c.starts_at, c.game.name.clone(), link.clone()))
+            };
+            let events = self.public.iter().filter(|c| c.event && c.starts_at <= code.at);
+            if let Some((_, game, link)) = events.filter_map(prize).max() {
+                new |= known.insert(code.name.clone(), (game.clone(), link.clone())) != Some((game, link));
+            }
+            if let Some((game, link)) = known.get(&code.name) {
+                code.game.clone_from(game);
+                if code.link.is_empty() {
+                    code.link.clone_from(link);
+                }
+            }
+        }
+        if new && let Err(e) = self.store.save() {
+            println!("{e}");
         }
     }
 
@@ -1407,7 +1442,7 @@ impl Miner {
     fn wish(&mut self, now: i64, list: Wishes, name: &str, on: bool) -> std::result::Result<(), String> {
         let mut name = name.trim().to_owned();
         if list == Wishes::Streamers {
-            name = name.rsplit('/').next().unwrap_or_default().trim_start_matches('@').to_lowercase();
+            name = login_in(&name);
         }
         if on && list == Wishes::Streamers && !is_login(&name) {
             return Err("This is not a Twitch name".into());
@@ -1822,7 +1857,7 @@ mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
     use crate::account::{Account, TV};
-    use crate::fake::{Shared, TOKEN, World, serve};
+    use crate::fake::{Event, Shared, TOKEN, World, serve};
     use crate::vault::Vault;
     use serde_json::Value;
     use std::sync::Mutex;
@@ -2366,6 +2401,58 @@ mod tests {
         }
         t.say(Command::SignOut).await.unwrap();
         assert_eq!(t.state()["codes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_code_knows_its_game_and_where_it_is_redeemed() {
+        let mut world = two_games();
+        let (places, site) = (vec!["Rust".into()], "https://rust.example/redeem");
+        world.events =
+            vec![Event { name: "Pets".into(), places, ends: START + DAY, times: 1, site, ..Event::default() }];
+        world.codes = ["Ball Pets", "pets", "Old thing"]
+            .map(|name| format!("You received a reward for : {name}! Click here to redeem: ABCD-1234."))
+            .into();
+        let mut t = Test::new(world, &["Rust"]).await;
+        let known = |t: &Test| {
+            let of = |c: &Value| (c["game"].as_str().unwrap().to_owned(), c["link"].as_str().unwrap().to_owned());
+            t.state()["codes"].as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+        };
+        let (pets, none) = (("Rust".to_owned(), site.to_owned()), (String::new(), String::new()));
+        let wanted = vec![pets.clone(), pets.clone(), none];
+        t.run(MINUTE).await;
+        assert_eq!(known(&t), wanted);
+        t.world(|w| w.hidden = true);
+        t.run(2 * HOUR).await;
+        assert!(!t.miner.public.iter().any(|c| c.event));
+        assert_eq!(known(&t), wanted);
+        let mut world = two_games();
+        (world.codes, world.hidden) = (t.world(|w| w.codes.clone()), true);
+        world.code_link = "https://shop.example/r?c=ABCD-1234";
+        let mut t = Test::open(world, &["Rust"], t.dir.clone()).await;
+        t.run(MINUTE).await;
+        let own = "https://shop.example/r?c=ABCD-1234".to_owned();
+        assert_eq!(known(&t), [("Rust".into(), own.clone()), ("Rust".into(), own.clone()), (String::new(), own)]);
+        for file in ["config/settings.json", "logs/activity.json", "logs/stats.json"] {
+            let text = std::fs::read_to_string(t.dir.join(file)).unwrap_or_default();
+            assert!(!text.contains("ABCD") && !text.contains("shop.example"), "{file}");
+        }
+        let copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
+        assert!(!copy.to_string().contains("rust.example"));
+    }
+
+    #[tokio::test]
+    async fn it_says_once_that_the_events_could_not_be_read_for_a_day() {
+        let mut world = two_games();
+        let places = vec!["Rust".into()];
+        world.events = vec![Event { name: "Pets".into(), places, ends: START + 9 * DAY, times: 1, ..Event::default() }];
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(MINUTE).await;
+        t.world(|w| w.torn = true);
+        let said = |t: &Test| t.miner.store.activity.iter().filter(|e| e.text == EVENTS_SILENT).count();
+        t.run(20 * HOUR).await;
+        assert_eq!((said(&t), t.miner.public.iter().filter(|c| c.event).count()), (0, 1));
+        t.run(10 * HOUR).await;
+        assert_eq!((said(&t), t.miner.public.iter().filter(|c| c.event).count()), (1, 1));
     }
 
     #[tokio::test]

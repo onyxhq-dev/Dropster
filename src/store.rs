@@ -47,6 +47,7 @@ pub struct Settings {
     pub awake: i64,
     pub letters: Option<Letters>,
     pub told: BTreeMap<String, i64>,
+    pub redeem: BTreeMap<String, (String, String)>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

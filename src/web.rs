@@ -332,6 +332,7 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
         .route("/api/state/{seat}", get(state))
         .route("/api/command/{seat}", post(command))
         .route("/api/login-file/{seat}", post(login_file))
+        .route("/api/search", post(search))
         .route("/api/add", post(add))
         .route("/api/close", post(close))
         .route("/api/password", post(password))
@@ -456,6 +457,13 @@ async fn command(State(app): Shared, Part(seat): Part<u32>, Json(command): Json<
     app.tell(seat, command).await
 }
 
+async fn search(State(app): Shared, Json(name): Json<String>) -> Response {
+    match crate::twitch::search(&app.web.crew.http, &name).await {
+        Ok(found) => Json(found).into_response(),
+        Err(_) => (StatusCode::BAD_GATEWAY, "Twitch cannot be reached, trying again").into_response(),
+    }
+}
+
 async fn add(State(app): Shared) -> Response {
     match app.web.crew.add() {
         Ok(seat) => seat.to_string().into_response(),
@@ -551,7 +559,11 @@ mod tests {
     }
 
     async fn page_with(vault: Arc<Vault>, password: Option<&str>) -> Page {
-        let (crew, first) = (Crew::new(Http::new(), vault), seat(""));
+        page_on(Http::new(), vault, password).await
+    }
+
+    async fn page_on(http: Http, vault: Arc<Vault>, password: Option<&str>) -> Page {
+        let (crew, first) = (Crew::new(http, vault), seat(""));
         let (state, beat) = (first.state.clone(), first.beat.clone());
         crew.put(1, first);
         let web = Web { password: password.map(Into::into), crew: crew.clone() };
@@ -657,7 +669,7 @@ mod tests {
                 texts.extend(piece.0.split_once(name).map(|(_, t)| t.split('"').next().unwrap().to_owned()));
             }
         }
-        texts.retain(|t| !t.is_empty() && t != "Dropster");
+        texts.retain(|t| !["", "Dropster", "Dr", "pster"].contains(&t.as_str()));
         texts
     }
 
@@ -1224,6 +1236,22 @@ mod tests {
             let answer = p.post("/api/command/1", bad).header("cookie", &cookie).send().await.unwrap();
             assert!(answer.status().is_client_error() && answer.status() != 409, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn channels_are_searched_only_for_the_one_who_is_signed_in() {
+        let world = Arc::new(Mutex::new(crate::fake::World::new(now())));
+        let http = Http::fake(crate::fake::serve(&world).await);
+        let p = page_on(http, Vault::open(&temp_dir(), None), Some("one")).await;
+        assert_eq!(p.post("/api/search", "\"kai\"").send().await.unwrap().status(), 401);
+        let cookie = p.cookie("one").await;
+        let ask = || p.post("/api/search", "\"kai\"").header("cookie", &cookie);
+        assert_eq!(ask().header("origin", "https://evil.example").send().await.unwrap().status(), 403);
+        assert_eq!(world.lock().unwrap().asked("Search"), 0);
+        let found: Value = serde_json::from_str(&ask().send().await.unwrap().text().await.unwrap()).unwrap();
+        assert_eq!((&found[1]["login"], &found[1]["live"]), (&serde_json::json!("kaicenat"), &Value::Bool(false)));
+        world.lock().unwrap().down = true;
+        assert_eq!(ask().send().await.unwrap().status(), 502);
     }
 
     #[tokio::test]

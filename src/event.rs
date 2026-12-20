@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
-use crate::campaign::{CLAIM_TIME, Campaign, Game, Inventory, Reward, TimedDrop, Worn, picture, seconds};
+use crate::campaign::{CLAIM_TIME, Campaign, Game, Inventory, Reward, TimedDrop, Worn, picture, seconds, site};
 use crate::error::{Error, Result};
 
 pub const UNKNOWN: i64 = i64::MAX;
@@ -19,25 +19,20 @@ struct RawEvents<'a> {
 struct RawEvent {
     id: String,
     name: String,
-    starts_at: String,
-    ends_at: String,
+    start_at: String,
+    end_at: String,
     game: Option<RawPlace>,
-    image: Option<RawImage>,
-    reward_groups: Vec<RawGroup>,
+    image_url: Option<String>,
+    external_url: Option<String>,
+    rewards: Vec<RawPrize>,
+    groups: Vec<RawGroup>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawPlace {
     id: String,
-    display_name: String,
+    name: String,
     slug: String,
-}
-
-#[derive(Deserialize)]
-struct RawImage {
-    #[serde(rename = "image1xURL")]
-    address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -46,8 +41,8 @@ struct RawGroup {
     id: String,
     categories: Option<Vec<RawPlace>>,
     repeat: Option<RawRepeat>,
-    rewards: Vec<RawPrize>,
-    unlock_requirements: RawNeeds,
+    reward_ids: Vec<String>,
+    requirement: RawNeeds,
 }
 
 #[derive(Deserialize)]
@@ -62,16 +57,17 @@ struct RawRepeat {
 struct RawPrize {
     id: String,
     name: String,
-    thumbnail_image: Option<RawImage>,
+    thumbnail_url: Option<String>,
+    redemption_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawNeeds {
-    minute_watched_goal: Option<u32>,
-    subs_goal: Option<u32>,
-    turbo_subs_goal: Option<u32>,
-    event_trigger_goal: Option<u32>,
+    required_minutes: Option<u32>,
+    required_subs: Option<u32>,
+    required_turbo_subs: Option<u32>,
+    required_events: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +119,7 @@ struct RawWindow {
 
 impl RawPlace {
     fn read(self) -> Game {
-        Game { id: self.id, name: self.display_name, slug: self.slug, cover: String::new() }
+        Game { id: self.id, name: self.name, slug: self.slug, cover: String::new() }
     }
 }
 
@@ -134,22 +130,25 @@ impl RawBadge {
 }
 
 impl RawEvent {
-    fn read(self, badges: &[RawBadge]) -> Option<Campaign> {
-        let (starts_at, ends_at) = (seconds(&self.starts_at)?, seconds(&self.ends_at)?);
-        let cover = picture(self.image.and_then(|i| i.address));
+    fn read(mut self, badges: &[RawBadge]) -> Option<Campaign> {
+        let (starts_at, ends_at) = (seconds(&self.start_at)?, seconds(&self.end_at)?);
+        let cover = picture(self.image_url);
+        for prize in &mut self.rewards {
+            prize.redemption_url = site(prize.redemption_url.as_deref()).or_else(|| site(self.external_url.as_deref()));
+        }
         let game = match self.game {
             Some(game) => Game { cover, ..game.read() },
             None => Game { id: self.name.clone(), name: self.name.clone(), slug: String::new(), cover },
         };
         let mut places: Vec<Game> = Vec::new();
         let mut drops = Vec::new();
-        for mut group in self.reward_groups {
+        for mut group in self.groups {
             for place in group.categories.take().unwrap_or_default() {
                 if !places.iter().any(|p| p.id == place.id) {
                     places.push(place.read());
                 }
             }
-            drops.push(group.read(&self.id, starts_at, ends_at, badges));
+            drops.push(group.read(&self.id, starts_at, ends_at, badges, &self.rewards));
         }
         Some(Campaign {
             id: self.id,
@@ -170,13 +169,15 @@ impl RawEvent {
 }
 
 impl RawGroup {
-    fn read(self, event: &str, starts_at: i64, ends_at: i64, badges: &[RawBadge]) -> TimedDrop {
-        let needs = self.unlock_requirements;
-        let required = needs.minute_watched_goal.unwrap_or(0);
-        let paid = [needs.subs_goal, needs.turbo_subs_goal, needs.event_trigger_goal];
+    fn read(self, event: &str, starts_at: i64, ends_at: i64, badges: &[RawBadge], prizes: &[RawPrize]) -> TimedDrop {
+        let prizes: Vec<&RawPrize> =
+            self.reward_ids.iter().filter_map(|id| prizes.iter().find(|p| p.id == *id)).collect();
+        let needs = self.requirement;
+        let required = needs.required_minutes.unwrap_or(0);
+        let paid = [needs.required_subs, needs.required_turbo_subs, needs.required_events];
         let only_watching = |b: &RawBadge| b.requirement.as_ref().is_some_and(|r| r.watch_time_only == Some(true));
         let here = |b: &&RawBadge| b.requirement.as_ref().is_some_and(|r| r.campaign_id.as_deref() == Some(event));
-        let called = |b: &&RawBadge| self.rewards.iter().any(|r| r.name.to_lowercase() == b.title.to_lowercase());
+        let called = |b: &&RawBadge| prizes.iter().any(|r| r.name.to_lowercase() == b.title.to_lowercase());
         let takes = |b: &&RawBadge| b.requirement.as_ref().is_some_and(|r| r.required_minutes == Some(required));
         let mut inside: Vec<&RawBadge> = badges.iter().filter(here).filter(called).collect();
         let needs_sub = paid.into_iter().flatten().any(|n| n > 0) || inside.iter().any(|b| !only_watching(b));
@@ -192,16 +193,20 @@ impl RawGroup {
             let name = badges.iter().find(|b| b.key() == key).map_or(&b.set_id, |b| &b.title).clone();
             Worn { key, name, on: false, yours: false }
         });
-        let names: Vec<&str> = self.rewards.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<&str> = prizes.iter().map(|r| r.name.as_str()).collect();
         let name = names.join(", ");
-        let image = picture(self.rewards.iter().find_map(|r| r.thumbnail_image.as_ref()?.address.clone()));
-        let badge = |b: &RawBadge| Reward { id: b.key(), name: b.title.clone(), badge: true, image: image.clone() };
-        let other =
-            |r: &RawPrize| Reward { id: r.id.clone(), name: r.name.clone(), badge: false, image: image.clone() };
+        let image = picture(prizes.iter().find_map(|r| r.thumbnail_url.clone()));
+        let reward = |id: String, name: &str, badge: bool, link: &Option<String>| Reward {
+            id,
+            name: name.to_owned(),
+            badge,
+            image: image.clone(),
+            link: link.clone().unwrap_or_default(),
+        };
         let rewards = if inside.is_empty() {
-            self.rewards.iter().map(other).collect()
+            prizes.iter().map(|r| reward(r.id.clone(), &r.name, false, &r.redemption_url)).collect()
         } else {
-            inside.into_iter().map(badge).collect()
+            inside.into_iter().map(|b| reward(b.key(), &b.title, true, &None)).collect()
         };
         let (times, hours) = self.repeat.map_or((1, 0), |r| (r.times.max(1), r.every_hours.unwrap_or(24)));
         TimedDrop {
@@ -232,8 +237,13 @@ pub fn parse_events(body: &[u8], badges: &[u8]) -> Result<Vec<Campaign>> {
         b"" => Vec::new(),
         badges => serde_json::from_slice::<RawBadges>(badges).map_err(|_| Error::Data("badge list"))?.badges,
     };
-    let badges: Vec<RawBadge> = badges.iter().filter_map(|b| serde_json::from_str(b.get()).ok()).collect();
-    Ok(events.campaigns.iter().filter_map(|e| serde_json::from_str::<RawEvent>(e.get()).ok()?.read(&badges)).collect())
+    let badges = readable(&badges, "badge list", |b| serde_json::from_str::<RawBadge>(b).ok())?;
+    readable(&events.campaigns, "event list", |e| serde_json::from_str::<RawEvent>(e).ok()?.read(&badges))
+}
+
+fn readable<T>(all: &[&RawValue], name: &'static str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>> {
+    let good: Vec<T> = all.iter().filter_map(|one| read(one.get())).collect();
+    if good.is_empty() && !all.is_empty() { Err(Error::Data(name)) } else { Ok(good) }
 }
 
 impl TimedDrop {
@@ -410,11 +420,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reward_tells_where_its_code_is_redeemed() {
+        let all = known();
+        assert_eq!(with(&all, PETS).drops[0].rewards[0].link, "https://bethesda.net/");
+        assert!(with(&all, BALL).drops[0].rewards.iter().all(|r| r.link.is_empty()));
+        for (own, link) in [
+            ("https://shop.example/redeem?a=b", "https://shop.example/redeem?a=b"),
+            ("javascript:alert(1)", "https://bethesda.net/"),
+            ("http://shop.example/", "https://bethesda.net/"),
+            ("https://www.twitch.tv/inventory", "https://bethesda.net/"),
+            ("", "https://bethesda.net/"),
+        ] {
+            let mut v: Value = serde_json::from_slice(EVENTS).unwrap();
+            let event = v["campaigns"].as_array_mut().unwrap().iter_mut().find(|c| c["groups"][0]["id"] == PETS);
+            event.unwrap()["rewards"][0]["redemptionUrl"] = json!(own);
+            let all = parse_events(v.to_string().as_bytes(), BADGES).unwrap();
+            assert_eq!(with(&all, PETS).drops[0].rewards[0].link, link, "{own}");
+        }
+    }
+
+    #[test]
     fn one_broken_event_or_a_missing_badge_list_loses_nothing_else() {
         let mut v: Value = serde_json::from_slice(EVENTS).unwrap();
         let count = known().len();
-        v["campaigns"][0]["endsAt"] = json!("soon");
+        v["campaigns"][0]["endAt"] = json!("soon");
         assert_eq!(parse_events(v.to_string().as_bytes(), BADGES).unwrap().len(), count - 1);
+        for event in v["campaigns"].as_array_mut().unwrap() {
+            event["endsAt"] = event.as_object_mut().unwrap().remove("endAt").unwrap();
+        }
+        assert!(matches!(parse_events(v.to_string().as_bytes(), BADGES), Err(Error::Data(_))));
+        assert!(parse_events(br#"{"campaigns": []}"#, BADGES).unwrap().is_empty());
         assert!(parse_events(b"<html>", BADGES).is_err());
         assert!(parse_events(EVENTS, b"<html>").is_err() && parse_events(EVENTS, br#"{"badges": 5}"#).is_err());
         let plain = parse_events(EVENTS, b"").unwrap();

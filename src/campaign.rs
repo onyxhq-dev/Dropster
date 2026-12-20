@@ -27,6 +27,7 @@ pub struct Reward {
     pub name: String,
     pub badge: bool,
     pub image: String,
+    pub link: String,
 }
 
 #[derive(Debug, Clone)]
@@ -117,8 +118,10 @@ pub fn now() -> i64 {
 
 #[derive(Deserialize)]
 struct RawList<'a> {
-    #[serde(borrow)]
+    #[serde(borrow, default)]
     games: Vec<RawListGame<'a>>,
+    #[serde(borrow, default)]
+    campaigns: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -138,10 +141,12 @@ struct RawCampaign {
     game: RawGame,
     start_at: String,
     end_at: String,
-    #[serde(rename = "accountLinkURL")]
+    #[serde(rename = "accountLinkURL", alias = "accountLinkUrl")]
     link_url: Option<String>,
+    #[serde(alias = "channels")]
     allow: Option<RawAllow>,
     live_channels: Option<Vec<RawLive>>,
+    #[serde(alias = "drops")]
     time_based_drops: Vec<RawDrop>,
     #[serde(rename = "self")]
     account: Option<RawAccount>,
@@ -154,19 +159,22 @@ struct RawGame {
     display_name: Option<String>,
     name: Option<String>,
     slug: Option<String>,
-    #[serde(rename = "boxArtURL")]
+    #[serde(rename = "boxArtURL", alias = "boxArtUrl")]
     cover: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawAllow {
+    #[serde(alias = "isRestricted")]
     is_enabled: Option<bool>,
+    #[serde(alias = "allowed")]
     channels: Option<Vec<RawAllowed>>,
 }
 
 #[derive(Deserialize)]
 struct RawAllowed {
+    #[serde(alias = "login")]
     name: String,
 }
 
@@ -193,10 +201,13 @@ struct RawDrop {
     name: String,
     start_at: String,
     end_at: String,
+    #[serde(alias = "requiredMinutes")]
     required_minutes_watched: Option<u32>,
     required_subs: Option<u32>,
     precondition_drops: Option<Vec<RawId>>,
+    requires_drop_ids: Option<Vec<String>>,
     benefit_edges: Option<Vec<RawEdge>>,
+    rewards: Option<Vec<RawBenefit>>,
     #[serde(rename = "self")]
     progress: Option<RawProgress>,
 }
@@ -216,8 +227,9 @@ struct RawEdge {
 struct RawBenefit {
     id: String,
     name: Option<String>,
+    #[serde(alias = "kind")]
     distribution_type: Option<String>,
-    #[serde(rename = "imageAssetURL")]
+    #[serde(rename = "imageAssetURL", alias = "imageUrl")]
     image: Option<String>,
 }
 
@@ -264,6 +276,12 @@ const PICTURES: &str = "https://static-cdn.jtvnw.net/";
 
 pub(crate) fn picture(address: Option<String>) -> String {
     address.filter(|a| a.starts_with(PICTURES)).unwrap_or_default()
+}
+
+pub(crate) fn site(address: Option<&str>) -> Option<String> {
+    let url = reqwest::Url::parse(address?).ok()?;
+    let twitch = url.host_str().is_none_or(|host| host == "twitch.tv" || host.ends_with(".twitch.tv"));
+    (url.scheme() == "https" && !twitch).then(|| url.into())
 }
 
 pub(crate) fn seconds(time: &str) -> Option<i64> {
@@ -317,16 +335,17 @@ impl RawDrop {
             required,
             minutes,
             needs_sub: self.required_subs.unwrap_or(0) > 0,
-            after: self.precondition_drops.unwrap_or_default().into_iter().map(|d| d.id).collect(),
-            rewards: self
-                .benefit_edges
-                .unwrap_or_default()
-                .into_iter()
-                .map(|e| Reward {
-                    id: e.benefit.id,
-                    name: e.benefit.name.unwrap_or_default(),
-                    badge: matches!(e.benefit.distribution_type.as_deref(), Some("BADGE" | "EMOTE")),
-                    image: picture(e.benefit.image),
+            after: (self.precondition_drops.into_iter().flatten().map(|d| d.id))
+                .chain(self.requires_drop_ids.into_iter().flatten())
+                .collect(),
+            rewards: (self.benefit_edges.into_iter().flatten().map(|e| e.benefit))
+                .chain(self.rewards.into_iter().flatten())
+                .map(|b| Reward {
+                    id: b.id,
+                    name: b.name.unwrap_or_default(),
+                    badge: matches!(b.distribution_type.as_deref(), Some("BADGE" | "EMOTE")),
+                    image: picture(b.image),
+                    link: String::new(),
                 })
                 .collect(),
             claimed,
@@ -347,10 +366,11 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let all: Vec<Campaign> = list
         .games
         .iter()
-        .flat_map(|g| g.rewards.iter().map(move |raw| (g, raw)))
-        .filter_map(|(g, raw)| {
+        .flat_map(|g| g.rewards.iter().map(move |raw| (g.cover.as_ref(), raw)))
+        .chain(list.campaigns.iter().map(|raw| (None, raw)))
+        .filter_map(|(cover, raw)| {
             let mut campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
-            campaign.game.cover = campaign.game.cover.or_else(|| g.cover.clone());
+            campaign.game.cover = campaign.game.cover.or_else(|| cover.cloned());
             matches!(campaign.status.as_deref(), Some("ACTIVE" | "UPCOMING")).then(|| campaign.read())?
         })
         .filter(|c| known.insert(c.id.clone()))
@@ -662,6 +682,7 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     pub(crate) const LIST: &[u8] = include_bytes!("../tests/fixtures/campaign-list.json");
+    pub(crate) const COPY: &[u8] = include_bytes!("../tests/fixtures/campaign-copy.json");
     const INVENTORY: &[u8] = include_bytes!("../tests/fixtures/inventory.json");
     static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| at("2026-12-19T00:00:00Z"));
 
@@ -685,6 +706,12 @@ pub(crate) mod tests {
         assert!(named(&l, "DbD: Terrifier").allowed.is_empty());
         assert_eq!(named(&l, "MCS Madden Bowl Tiebreaks").allowed, ["henry_773", "dez805", "cobo760", "jmhtv_"]);
         assert_eq!(named(&l, "Holidays in Atreia").drops.len(), 7);
+    }
+    #[test]
+    fn the_copy_says_the_same_as_the_list() {
+        let mut list = parse_list(LIST).unwrap();
+        list.iter_mut().for_each(|c| c.live.clear());
+        assert_eq!(format!("{list:#?}"), format!("{:#?}", parse_list(COPY).unwrap()));
     }
     #[test]
     fn announced_campaigns_are_known_and_wait_for_their_start() {
