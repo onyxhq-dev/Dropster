@@ -30,9 +30,8 @@ async fn run(port: u16) -> Result<()> {
     let password = std::env::var("PASSWORD").ok().filter(|p| !p.is_empty());
     let vault = Vault::open(&dir, std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned()).as_deref());
     let crew = Crew::new(Http::new(), vault);
-    let mines = password.is_some();
     let closed = crew.vault.closed.clone();
-    let router = router(Web { password, crew: crew.clone() })?;
+    let (router, mode) = router(Web { password, crew: crew.clone() })?;
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
@@ -42,10 +41,13 @@ async fn run(port: u16) -> Result<()> {
     }
     if let Some(text) = closed {
         println!("{text}, so nothing is mined and the page stays closed");
-    } else if mines {
-        crew.start()?;
     } else {
-        println!("PASSWORD is not set, so nothing is mined and the page stays closed");
+        if mode == "none" {
+            println!(
+                "No password is set, everybody in the network can open the page. Add one before the port can be reached from the internet"
+            );
+        }
+        crew.start()?;
     }
     tokio::select! {
         done = axum::serve(listener, router) => Ok(done?),

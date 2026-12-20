@@ -12,7 +12,7 @@
   <Icon>https://raw.githubusercontent.com/onyxhq-dev/Dropster/main/web/icon.png</Icon>
   <ExtraParams>--restart unless-stopped</ExtraParams>
   <Config Name="Web page" Target="8080" Default="8477" Mode="tcp" Description="Port of the web page" Type="Port" Display="always" Required="true" Mask="false">8477</Config>
-  <Config Name="Password" Target="PASSWORD" Default="" Mode="" Description="Opens the web page. Nothing is mined without it." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Password" Target="PASSWORD" Default="" Mode="" Description="Optional. Protects the web page. You can also add a password later on the page, under Settings, General. Do it before the port can be reached from the internet." Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="Data key" Target="DATA_KEY" Default="" Mode="" Description="Optional. Encrypts the login and the settings in the data folder. At least 16 characters, keep a copy somewhere else." Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/dropster" Mode="rw" Description="Login, games and activity" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/dropster</Config>
 </Container>

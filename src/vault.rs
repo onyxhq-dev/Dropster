@@ -10,10 +10,11 @@ use aws_lc_rs::pbkdf2;
 use crate::error::{Error, Result};
 
 pub const ACCOUNTS: &str = "accounts";
-const PRIVATE: [&str; 5] = ["account.json", "settings.json", "activity.json", "stats.json", "session.key"];
+const PRIVATE: [&str; 6] =
+    ["account.json", "settings.json", "activity.json", "stats.json", "session.key", "password.hash"];
 const MARK: &[u8] = b"DROPSTER";
 const VERSION: u8 = 1;
-const SALT: usize = 16;
+pub const SALT: usize = 16;
 const HEAD: usize = MARK.len() + 1 + SALT;
 const NONCE: usize = 12;
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
@@ -48,6 +49,12 @@ pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
     file.sync_all()?;
     drop(file);
     Ok(fs::rename(&partial, path)?)
+}
+
+pub fn stretch(salt: &[u8], secret: &[u8]) -> [u8; 32] {
+    let mut derived = [0; 32];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, ROUNDS, salt, secret, &mut derived);
+    derived
 }
 
 impl Vault {
@@ -93,8 +100,7 @@ impl Vault {
                 getrandom::fill(&mut head[MARK.len() + 1..]).expect("the system has random numbers");
             }
         }
-        let mut derived = [0; 32];
-        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, ROUNDS, &head[MARK.len() + 1..], key.as_bytes(), &mut derived);
+        let mut derived = stretch(&head[MARK.len() + 1..], key.as_bytes());
         let key = RandomizedNonceKey::new(&AES_256_GCM, &derived).expect("the key has the right length");
         derived.fill(0);
         self.key = Some((key, head));
@@ -171,6 +177,14 @@ impl Vault {
             None => write_file(path, body),
         }
     }
+
+    pub fn remove(&self, path: &Path) -> Result<()> {
+        self.usable()?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => Ok(done?),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -208,6 +222,9 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"{}");
         assert_eq!(vault.read(&file).unwrap().unwrap(), b"{}");
         assert!(vault.read(&dir.join("stats.json")).unwrap().is_none());
+        vault.remove(&file).unwrap();
+        vault.remove(&file).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]
@@ -229,6 +246,7 @@ pub(crate) mod tests {
             assert!(closed.contains(text) && !closed.contains(key.unwrap_or(KEY)), "{closed}");
             assert!(vault.read(&file).is_err() && vault.write(&file, b"new").is_err());
             assert!(vault.write(&dir.join("settings.json"), b"new").is_err());
+            assert!(vault.remove(&file).is_err());
             assert_eq!(files(&dir), saved);
         }
         assert_eq!(Vault::open(&dir, Some(KEY)).read(&file).unwrap().unwrap(), b"the login");
@@ -256,6 +274,7 @@ pub(crate) mod tests {
             "activity.json",
             "stats.json",
             "session.key",
+            "password.hash",
             "settings.json.broken",
             "accounts/2/account.json",
             "accounts/2/activity.json.broken",

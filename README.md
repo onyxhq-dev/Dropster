@@ -38,15 +38,23 @@ wget -O /boot/config/plugins/dockerMan/templates-user/my-dropster.xml https://ra
 mkdir -p /mnt/user/appdata/dropster && chown 99:100 /mnt/user/appdata/dropster
 ```
 
-Then on the Docker page: Add Container, choose the template `dropster`, fill in a password, Apply. Click the icon and choose WebUI.
+Then on the Docker page: Add Container, choose the template `dropster`, Apply. Click the icon and choose WebUI.
 
 ## Install anywhere else
 
 ```sh
-docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-a-long-one -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
+docker run -d --name dropster --restart unless-stopped -p 0.0.0.0:8477:8080 -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
 ```
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. Add `-e DATA_KEY=a-long-random-text` to encrypt the saved data, see below.
+
+## Password
+
+Dropster needs no password, so everybody in your home network can open it. To change that, click Add a password under Settings, General.
+
+- Without a password it only opens with an address inside your home network, like `http://192.168.1.10:8477` or `http://tower.local:8477`. Behind a domain of your own it needs a password first.
+- Add a password before the port can be reached from the internet, for example on a rented server, with a forwarded port or with public IPv6. Docker can hide where a visitor comes from, and Dropster then takes strangers for people in your home network.
+- Forgot it? Stop Dropster, delete `password.hash` in the data folder and start it again, then it opens without one. Or set `PASSWORD` in the settings of the container, it always wins over the one from the page.
 
 ## Versions
 
@@ -150,7 +158,7 @@ On Unraid, open the Docker page, click Check for Updates and then apply the upda
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
 - Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it, or set `DATA_KEY` to encrypt it. More accounts are in `accounts`, one folder each.
 - To build the image yourself: `docker build -t dropster .` in this folder.
-- Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.
+- Without Docker: `cargo run --release`. `PORT`, `DATA_DIR`, `PASSWORD` and `DATA_KEY` can be set.
 
 ## License
 

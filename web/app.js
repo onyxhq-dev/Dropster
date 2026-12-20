@@ -35,6 +35,8 @@ let pending = null;
 let accent = localStorage.getItem('accent');
 let widgetKey;
 let encrypted;
+let guarded;
+let asking = null;
 let plans = null;
 let stats = null;
 let chart = 'drops';
@@ -1116,6 +1118,55 @@ function readCopy() {
   input.click();
 }
 
+function passwordPart() {
+  const show = what => {
+    asking = what;
+    render();
+    $('part-general').querySelector('.lock input, .lock button')?.focus();
+  };
+  const choice = (text, what) => button(text, () => show(what), 'act low');
+  const field = (name, text, kind) => h('input', { type: 'password', name, autocomplete: kind, 'aria-label': text, placeholder: text, required: true });
+  const bad = h('p', { class: 'bad', role: 'alert' });
+  const save = h('button', { class: 'act' }, asking === 'remove' ? t('Remove password') : t('Save'));
+  const send = async e => {
+    e.preventDefault();
+    const { old, fresh, again } = e.currentTarget.elements;
+    if (fresh && fresh.value !== again.value) {
+      bad.textContent = t('The two passwords are not the same');
+      again.select();
+      return;
+    }
+    save.disabled = true;
+    try {
+      await ask('/api/password', JSON.stringify({ old: old?.value, new: fresh?.value ?? '' }));
+    } catch (e) {
+      bad.textContent = said(e.message);
+      save.disabled = false;
+      return;
+    }
+    toast(fresh ? t('The password is saved') : t('The password is removed'));
+    guarded = fresh ? 'page' : 'none';
+    show(null);
+    clearTimeout(retry);
+    start();
+  };
+  const lock = button(t('Lock this browser'), async () => {
+    await ask('/api/close', '').catch(e => toast(e.message));
+    location.reload();
+  }, 'act low');
+  return h('div', { class: 'block lock' }, h('h2', {}, t('Password')),
+    h('p', { class: 'dim' }, guarded === 'none' ? t('Everybody in your home network can open this page.')
+      : guarded === 'page' ? t('This page only opens with the password. This browser stays signed in for 30 days.')
+        : t('The password comes from PASSWORD in the settings of the container. This browser stays signed in for 30 days.')),
+    asking ? h('form', { class: 'secret', onsubmit: send },
+      asking !== 'add' && field('old', t('Current password'), 'current-password'),
+      asking !== 'remove' && [field('fresh', t('New password'), 'new-password'), field('again', t('Repeat the new password'), 'new-password')],
+      h('p', { class: 'dim' }, asking === 'remove' ? t('Everybody in your home network can then open this page. With a domain of your own it no longer opens. The address of the widget changes.') : t('At least 8 characters. Every other browser then has to enter it, and the address of the widget changes.')),
+      bad, h('div', { class: 'acts' }, save, button(t('Cancel'), () => show(null), 'act low')))
+      : h('div', { class: 'acts' }, guarded === 'none' ? choice(t('Add a password'), 'add')
+        : [guarded === 'page' && [choice(t('Change password'), 'change'), choice(t('Remove password'), 'remove')], lock]));
+}
+
 function generalPart() {
   const widget = `${location.origin}/api/widget/${seat}?key=${widgetKey}`;
   return [
@@ -1141,14 +1192,11 @@ function generalPart() {
     widgetKey && h('div', { class: 'block' }, h('h2', {}, t('Widget for dashboards')),
       h('p', { class: 'dim' }, t('Homepage, Home Assistant and others can read the current drop and the time left from this address. It only shows that, nothing can be changed with it.')),
       h('div', { class: 'ask' }, h('input', { type: 'text', readonly: true, value: widget, 'aria-label': t('Address of the widget'), onfocus: e => e.currentTarget.select() }), button(t('Copy'), () => copy(widget), 'act low', 'widget'))),
+    passwordPart(),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
-      h('p', { class: 'dim' }, t('Dropster {}. This browser stays signed in for 30 days.', S.version)),
       h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, set DATA_KEY to a long random text in the settings of the container.')),
-      h('p', { class: 'dim' }, t('Dropster is free software under the AGPL 3.0 license, without any warranty.')),
-      h('div', { class: 'acts' }, button(t('Lock this browser'), async () => {
-        await ask('/api/close', '').catch(e => toast(e.message));
-        location.reload();
-      }, 'act low'), link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
+      h('p', { class: 'dim' }, t('Dropster {} is free software under the AGPL 3.0 license, without any warranty.', S.version)),
+      h('div', { class: 'acts' }, link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
   ];
 }
 
@@ -1242,7 +1290,7 @@ function render() {
     tabs('tabs', PARTS, open);
     for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
     if (open === 'accounts') draw('part-accounts', [people, S.account, S.offer, S.games, found], crewPart);
-    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey, encrypted], generalPart);
+    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey, encrypted, guarded, asking], generalPart);
     else if (open === 'messages') draw('part-messages', [S.notify, S.stars], messagesPart);
     else {
       draw('modes', S.mode, modes);
@@ -1299,7 +1347,7 @@ setInterval(() => {
   tabIcon();
 }, 50);
 
-function gate(passwordSet, closed) {
+function gate({ closed, refused }) {
   $('app').hidden = true;
   $('gate').hidden = false;
   const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Dropster'));
@@ -1308,9 +1356,9 @@ function gate(passwordSet, closed) {
       h('p', {}, closed.startsWith('DATA_KEY') ? t('Correct DATA_KEY in the settings of the container and start Dropster again. If the key is lost, empty the data folder and sign in again. Nothing is mined until then, and nothing saved is changed or deleted.') : t('Make sure the data folder can be written and has free space. Put a damaged file back from a backup or delete it, what was in it is then gone. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.')));
     return;
   }
-  if (!passwordSet) {
-    $('gate').replaceChildren(brand, h('h1', {}, t('Set a password first')),
-      h('p', {}, t('On Unraid, click the container, choose Edit, fill in Password and press Apply. Then open this page again. Nothing is mined until then.')));
+  if (refused) {
+    $('gate').replaceChildren(brand, h('h1', {}, t('Open Dropster with the IP address')),
+      h('p', {}, t('Without a password it only opens inside your home network, for example with http://192.168.1.10:8477. Open it like that and add a password under Settings, General. After that, this address works too.')));
     return;
   }
   const input = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', 'aria-label': t('Password'), placeholder: t('Password'), required: true });
@@ -1350,9 +1398,11 @@ async function start() {
   if (build && build !== hello.build) return location.reload();
   build = hello.build;
   skew = hello.now - Date.now() / 1000;
-  if (!hello.signed_in) return gate(hello.password_set, hello.closed);
+  if (!hello.signed_in) return gate(hello);
   widgetKey = hello.widget;
   encrypted = hello.encrypted;
+  guarded = hello.password;
+  if ((asking === 'add') !== (guarded === 'none')) asking = null;
   source?.close();
   source = new EventSource(`/api/state/${seat}`);
   source.addEventListener('people', e => {

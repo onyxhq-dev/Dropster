@@ -1,11 +1,13 @@
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::hmac;
+use aws_lc_rs::{constant_time, hmac};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as Part, RawQuery, Request as HttpRequest, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Part, RawQuery, Request as HttpRequest, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -14,13 +16,15 @@ use axum::{Json, Router};
 use futures_util::stream::unfold;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::task::spawn_blocking;
 
 use crate::campaign::now;
 use crate::crew::Crew;
 use crate::error::Result;
 use crate::import::token_from_cookies;
 use crate::miner::Command;
-use crate::vault::Vault;
+use crate::vault::{SALT, Vault, stretch};
 
 const COOKIE: &str = "dropster";
 const WIDGET: &str = "widget";
@@ -30,6 +34,11 @@ const FREE_TRIES: u32 = 5;
 const WAIT: i64 = 30;
 const MAX_BODY: usize = 1024 * 1024;
 const SILENCE: i64 = 10 * 60;
+const SAVED: &str = "password.hash";
+const SHORTEST: usize = 8;
+const FAR: &str = "Without a password Dropster only opens with the IP address of the server";
+const NAMED: [&str; 4] = ["host", "x-forwarded-host", "x-forwarded-for", "x-real-ip"];
+const ENDS: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -56,15 +65,24 @@ pub struct Web {
 }
 
 struct App {
-    door: Option<Door>,
+    door: Mutex<Option<Arc<Door>>>,
+    secret: Vec<u8>,
+    turn: tokio::sync::Mutex<()>,
+    ended: watch::Sender<()>,
     web: Web,
     build: String,
 }
 
 struct Door {
     key: hmac::Key,
-    password: hmac::Tag,
+    mode: Mode,
     wrong: Mutex<(u32, i64)>,
+}
+
+enum Mode {
+    None,
+    Page(Vec<u8>),
+    Container(hmac::Tag),
 }
 
 enum Opened {
@@ -73,27 +91,79 @@ enum Opened {
     Wait(i64),
 }
 
-impl Door {
-    fn new(vault: &Vault, password: &str) -> Result<Door> {
-        let path = vault.root.join(KEY);
-        let mut secret = vault.read(&path)?.unwrap_or_default();
-        if secret.len() != 32 {
-            secret = vec![0; 32];
-            getrandom::fill(&mut secret).expect("the system has random numbers");
-            vault.write(&path, &secret)?;
+fn cookie(value: &str, age: i64) -> Response {
+    [(header::SET_COOKIE, format!("{COOKIE}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"))]
+        .into_response()
+}
+
+impl IntoResponse for Opened {
+    fn into_response(self) -> Response {
+        match self {
+            Opened::Yes(value) => cookie(&value, DAYS * 86400),
+            Opened::Wrong => (StatusCode::FORBIDDEN, "Wrong password").into_response(),
+            Opened::Wait(s) => {
+                (StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong passwords, try again in {s} seconds"))
+                    .into_response()
+            }
         }
-        secret.extend_from_slice(password.as_bytes());
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
-        let password = hmac::sign(&key, password.as_bytes());
-        Ok(Door { key, password, wrong: Mutex::new((0, 0)) })
+    }
+}
+
+fn secret(vault: &Vault) -> Result<Vec<u8>> {
+    let path = vault.root.join(KEY);
+    let mut secret = vault.read(&path)?.unwrap_or_default();
+    if secret.len() != 32 {
+        secret = vec![0; 32];
+        getrandom::fill(&mut secret).expect("the system has random numbers");
+        vault.write(&path, &secret)?;
+    }
+    Ok(secret)
+}
+
+async fn stretched(salt: Vec<u8>, password: String) -> [u8; 32] {
+    spawn_blocking(move || stretch(&salt, password.as_bytes())).await.expect("the hash does not fail")
+}
+
+async fn lasting(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    tokio::spawn(work).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+impl Door {
+    fn new(secret: &[u8], password: Option<&str>, saved: Option<Vec<u8>>) -> Door {
+        let more = password.map(str::as_bytes).or(saved.as_deref()).unwrap_or_default();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &[secret, more].concat());
+        let mode = match (password, saved) {
+            (Some(password), _) => Mode::Container(hmac::sign(&key, password.as_bytes())),
+            (None, Some(saved)) => Mode::Page(saved),
+            (None, None) => Mode::None,
+        };
+        Door { key, mode, wrong: Mutex::new((0, 0)) }
     }
 
-    fn open(&self, password: &str, now: i64) -> Opened {
-        let mut wrong = self.wrong.lock().expect("never held while something fails");
-        if now < wrong.1 {
-            return Opened::Wait(wrong.1 - now);
+    fn name(&self) -> &'static str {
+        match self.mode {
+            Mode::None => "none",
+            Mode::Page(_) => "page",
+            Mode::Container(_) => "container",
         }
-        if hmac::verify(&self.key, password.as_bytes(), self.password.as_ref()).is_ok() {
+    }
+
+    async fn open(&self, password: &str, now: i64) -> Opened {
+        let wait = self.wrong.lock().expect("never held while something fails").1 - now;
+        if wait > 0 {
+            return Opened::Wait(wait);
+        }
+        let right = match &self.mode {
+            Mode::None => false,
+            Mode::Page(saved) => {
+                let (salt, hash) = saved.split_at_checked(SALT).unwrap_or_default();
+                let given = stretched(salt.to_vec(), password.to_owned()).await;
+                constant_time::verify_slices_are_equal(&given, hash).is_ok()
+            }
+            Mode::Container(tag) => hmac::verify(&self.key, password.as_bytes(), tag.as_ref()).is_ok(),
+        };
+        let mut wrong = self.wrong.lock().expect("never held while something fails");
+        if right {
             *wrong = (0, 0);
             return Opened::Yes(self.cookie(now));
         }
@@ -126,12 +196,65 @@ impl Door {
     }
 }
 
+fn local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared
+        }
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
+            || ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+            |ip| local_ip(ip.into()),
+        ),
+    }
+}
+
+fn local(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let port = |(_, port): &(&str, &str)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    let name = match host.parse::<Ipv6Addr>() {
+        Ok(_) => &host,
+        Err(_) => host.rsplit_once(':').filter(port).map_or(&*host, |(name, _)| name),
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let name = name.strip_prefix('[').and_then(|name| name.strip_suffix(']')).unwrap_or(name);
+    if let Ok(ip) = name.parse() {
+        return local_ip(ip);
+    }
+    let letters = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    letters && (!name.contains('.') || ENDS.iter().any(|end| name.ends_with(end)))
+}
+
+fn at_home(request: &HttpRequest) -> bool {
+    let headers = request.headers();
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|peer| local_ip(peer.0.ip()));
+    let all = |name| headers.get_all(name).iter().flat_map(|value| value.to_str().unwrap_or("?").split(','));
+    let forwarded = all("forwarded").flat_map(|one| one.split(';')).filter_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        ["for", "host"].contains(&&*name.trim().to_ascii_lowercase()).then(|| value.trim().trim_matches('"'))
+    });
+    peer && headers.contains_key(header::HOST)
+        && request.uri().host().is_none_or(local)
+        && NAMED.into_iter().flat_map(all).chain(forwarded).all(local)
+}
+
 impl App {
-    fn signed_in(&self, headers: &HeaderMap) -> bool {
-        let cookies = headers.get_all(header::COOKIE).iter().filter_map(|c| c.to_str().ok());
+    fn door(&self) -> Option<Arc<Door>> {
+        self.door.lock().expect("never held while something fails").clone()
+    }
+
+    fn refused(&self, request: &HttpRequest) -> bool {
+        self.door().is_some_and(|door| matches!(door.mode, Mode::None)) && !at_home(request)
+    }
+
+    fn signed_in(&self, request: &HttpRequest) -> bool {
+        let cookies = request.headers().get_all(header::COOKIE).iter().filter_map(|c| c.to_str().ok());
         let mut ours =
             cookies.flat_map(|c| c.split(';')).filter_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='));
-        self.door.as_ref().is_some_and(|door| ours.any(|c| door.knows(c, now())))
+        self.door().is_some_and(|door| match door.mode {
+            Mode::None => at_home(request),
+            _ => ours.any(|c| door.knows(c, now())),
+        })
     }
 
     async fn tell(&self, seat: u32, command: Command) -> Response {
@@ -141,37 +264,92 @@ impl App {
             None => (StatusCode::GONE, "This account is not here any more").into_response(),
         }
     }
+
+    async fn open(&self, password: String) -> Response {
+        let _turn = self.turn.lock().await;
+        match self.door().filter(|door| !matches!(door.mode, Mode::None)) {
+            Some(door) => door.open(&password, now()).await.into_response(),
+            None => (StatusCode::FORBIDDEN, "No password is set").into_response(),
+        }
+    }
+
+    async fn change(&self, given: Change) -> Response {
+        let _turn = self.turn.lock().await;
+        let Some(door) = self.door() else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        match door.mode {
+            Mode::None => {}
+            Mode::Page(_) => match door.open(&given.old, now()).await {
+                Opened::Yes(_) => {}
+                no => return no.into_response(),
+            },
+            Mode::Container(_) => {
+                return (StatusCode::CONFLICT, "The password is set in the settings of the container").into_response();
+            }
+        }
+        let (vault, removes) = (&self.web.crew.vault, given.new.is_empty() && matches!(door.mode, Mode::Page(_)));
+        let path = vault.root.join(SAVED);
+        let saved = if removes {
+            vault.remove(&path).map(|()| None)
+        } else if given.new.chars().count() < SHORTEST {
+            return (StatusCode::CONFLICT, format!("The password needs at least {SHORTEST} characters"))
+                .into_response();
+        } else {
+            let mut body = vec![0; SALT];
+            getrandom::fill(&mut body).expect("the system has random numbers");
+            body.extend(stretched(body.clone(), given.new).await);
+            vault.write(&path, &body).map(|()| Some(body))
+        };
+        let door = match saved {
+            Ok(saved) => Arc::new(Door::new(&self.secret, None, saved)),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+        let answer = if removes { cookie("", 0) } else { cookie(&door.cookie(now()), DAYS * 86400) };
+        *self.door.lock().expect("never held while something fails") = Some(door);
+        self.ended.send_replace(());
+        answer
+    }
 }
 
 type Shared = State<Arc<App>>;
 
-pub fn router(web: Web) -> Result<Router> {
+pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, SocketAddr>, &'static str)> {
     let vault = &web.crew.vault;
-    let password = web.password.as_deref().filter(|p| !p.is_empty() && vault.closed.is_none());
-    let door = password.map(|p| Door::new(vault, p)).transpose()?;
+    let fixed = web.password.as_deref().filter(|p| !p.is_empty());
+    let (mut secret, mut door) = (vec![], None);
+    if vault.closed.is_none() {
+        secret = self::secret(vault)?;
+        let saved = if fixed.is_some() { None } else { vault.read(&vault.root.join(SAVED))? };
+        door = Some(Arc::new(Door::new(&secret, fixed, saved)));
+    }
+    let mode = door.as_ref().map_or("none", |door| door.name());
     let mut hasher = DefaultHasher::new();
     (FILES, VERSION).hash(&mut hasher);
-    let app = Arc::new(App { door, web, build: format!("{:x}", hasher.finish()) });
+    let (turn, ended, build) = (Default::default(), watch::channel(()).0, format!("{:x}", hasher.finish()));
+    let app = Arc::new(App { door: Mutex::new(door), secret, turn, ended, web, build });
     let inside = Router::new()
         .route("/api/state/{seat}", get(state))
         .route("/api/command/{seat}", post(command))
         .route("/api/login-file/{seat}", post(login_file))
         .route("/api/add", post(add))
         .route("/api/close", post(close))
+        .route("/api/password", post(password))
         .route_layer(from_fn_with_state(app.clone(), only_signed_in));
-    let mut router = Router::new()
-        .route("/api/hello", get(hello))
+    let near = Router::new()
         .route("/api/open", post(open))
         .route("/api/widget/{seat}", get(widget))
-        .route("/health", get(health))
-        .merge(inside);
+        .route_layer(from_fn_with_state(app.clone(), only_near));
+    let mut router =
+        Router::new().route("/api/hello", get(hello)).route("/health", get(health)).merge(inside).merge(near);
     let (_, kind, body) = FILES[0];
     for (path, kind, body) in FILES.into_iter().chain(PAGES.map(|path| (path, kind, body))) {
         let keep = if kind == "font/woff2" { "max-age=31536000, immutable" } else { "no-cache" };
         let answer = move || async move { ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep)], body) };
         router = router.route(path, get(answer));
     }
-    Ok(router.layer(DefaultBodyLimit::max(MAX_BODY)).layer(from_fn(guard)).with_state(app))
+    let router = router.layer(DefaultBodyLimit::max(MAX_BODY)).layer(from_fn(guard)).with_state(app);
+    Ok((router.into_make_service_with_connect_info(), mode))
 }
 
 fn from_another_site(request: &HttpRequest) -> bool {
@@ -195,18 +373,25 @@ async fn guard(request: HttpRequest, next: Next) -> Response {
 }
 
 async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) -> Response {
-    if app.signed_in(request.headers()) {
+    if app.signed_in(&request) {
         next.run(request).await
+    } else if app.refused(&request) {
+        (StatusCode::FORBIDDEN, FAR).into_response()
     } else {
         (StatusCode::UNAUTHORIZED, "Enter the password first").into_response()
     }
 }
 
-async fn hello(State(app): Shared, headers: HeaderMap) -> Json<Value> {
-    let (signed_in, vault) = (app.signed_in(&headers), &app.web.crew.vault);
+async fn only_near(State(app): Shared, request: HttpRequest, next: Next) -> Response {
+    if app.refused(&request) { (StatusCode::FORBIDDEN, FAR).into_response() } else { next.run(request).await }
+}
+
+async fn hello(State(app): Shared, request: HttpRequest) -> Json<Value> {
+    let (signed_in, door, vault) = (app.signed_in(&request), app.door(), &app.web.crew.vault);
     Json(json!({
-        "password_set": app.door.is_some(), "signed_in": signed_in, "now": now(), "version": VERSION, "build": app.build,
-        "widget": app.door.as_ref().filter(|_| signed_in).map(|door| door.sign(WIDGET)),
+        "password": door.as_ref().map_or("none", |door| door.name()), "signed_in": signed_in,
+        "refused": app.refused(&request), "now": now(), "version": VERSION, "build": app.build,
+        "widget": door.filter(|_| signed_in).map(|door| door.sign(WIDGET)),
         "closed": vault.closed, "encrypted": signed_in.then(|| vault.encrypted()),
     }))
 }
@@ -214,7 +399,7 @@ async fn hello(State(app): Shared, headers: HeaderMap) -> Json<Value> {
 async fn widget(State(app): Shared, Part(seat): Part<u32>, RawQuery(query): RawQuery) -> Response {
     let key =
         query.as_deref().and_then(|q| q.split('&').find_map(|part| part.strip_prefix("key="))).unwrap_or_default();
-    if !app.door.as_ref().is_some_and(|door| door.signed(WIDGET, key)) {
+    if !app.door().is_some_and(|door| door.signed(WIDGET, key)) {
         return (StatusCode::UNAUTHORIZED, "Copy the address from the settings again").into_response();
     }
     let state = app.web.crew.state(seat).map(|state| state.borrow().clone()).unwrap_or_default();
@@ -248,26 +433,23 @@ struct Password {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct Change {
+    #[serde(default)]
+    old: String,
+    new: String,
+}
+
 async fn open(State(app): Shared, Json(given): Json<Password>) -> Response {
-    let no = |status: StatusCode, text: String| (status, text).into_response();
-    let Some(door) = &app.door else {
-        return no(StatusCode::FORBIDDEN, "No password is set".into());
-    };
-    match door.open(&given.password, now()) {
-        Opened::Yes(value) => {
-            let cookie = format!("{COOKIE}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", DAYS * 86400);
-            [(header::SET_COOKIE, cookie)].into_response()
-        }
-        Opened::Wrong => no(StatusCode::FORBIDDEN, "Wrong password".into()),
-        Opened::Wait(s) => {
-            no(StatusCode::TOO_MANY_REQUESTS, format!("Too many wrong passwords, try again in {s} seconds"))
-        }
-    }
+    lasting(async move { app.open(given.password).await }).await
+}
+
+async fn password(State(app): Shared, Json(given): Json<Change>) -> Response {
+    lasting(async move { app.change(given).await }).await
 }
 
 async fn close() -> Response {
-    let cookie = format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
-    [(header::SET_COOKIE, cookie)].into_response()
+    cookie("", 0)
 }
 
 async fn command(State(app): Shared, Part(seat): Part<u32>, Json(command): Json<Command>) -> Response {
@@ -292,13 +474,14 @@ async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
     let Some(mut page) = app.web.crew.state(seat) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let mut people = app.web.crew.people.subscribe();
+    let (mut people, ended) = (app.web.crew.people.subscribe(), app.ended.subscribe());
     page.mark_changed();
     people.mark_changed();
-    let stream = unfold((page, people), |(mut page, mut people)| async move {
+    let stream = unfold((page, people, ended), |(mut page, mut people, mut ended)| async move {
         loop {
             let event = tokio::select! {
                 biased;
+                _ = ended.changed() => return None,
                 changed = people.changed() => {
                     changed.ok()?;
                     let all: Vec<Value> = people.borrow_and_update().iter().map(|(id, p)| json!({"id": id, "person": p})).collect();
@@ -313,14 +496,14 @@ async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
                     Event::default().data(text)
                 }
             };
-            return Some((Ok::<_, Infallible>(event), (page, people)));
+            return Some((Ok::<_, Infallible>(event), (page, people, ended)));
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
 
 async fn health(State(app): Shared) -> StatusCode {
-    if app.door.is_none() || app.web.crew.quiet(now()) < SILENCE {
+    if app.door().is_none() || app.web.crew.quiet(now()) < SILENCE {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -334,7 +517,7 @@ mod tests {
     use crate::crew::{Person, Seat};
     use crate::http::Http;
     use crate::miner::Request;
-    use crate::vault::tests::{KEY, files};
+    use crate::vault::tests::{KEY, files, holds};
     use reqwest::{Client, RequestBuilder, Response};
     use std::path::Path;
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -374,7 +557,7 @@ mod tests {
         let web = Web { password: password.map(Into::into), crew: crew.clone() };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
-        let router = router(web).unwrap();
+        let router = router(web).unwrap().0;
         tokio::spawn(async move { axum::serve(listener, router).await });
         Page { at, client: Client::new(), crew, state, beat }
     }
@@ -391,17 +574,35 @@ mod tests {
             self.post("/api/open", &format!("{{\"password\":\"{password}\"}}")).send().await.unwrap()
         }
         async fn cookie(&self, password: &str) -> String {
-            let answer = self.open(password).await;
-            assert_eq!(answer.status(), 200);
-            let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_owned();
-            assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
-            cookie.split(';').next().unwrap().to_owned()
+            cookie_of(&self.open(password).await)
+        }
+        async fn hello(&self, cookie: &str) -> Value {
+            let text = self.get("/api/hello").header("cookie", cookie).send().await.unwrap().text().await.unwrap();
+            serde_json::from_str(&text).unwrap()
+        }
+        async fn change(&self, cookie: &str, body: Value) -> Response {
+            self.post("/api/password", &body.to_string()).header("cookie", cookie).send().await.unwrap()
         }
         async fn signed_in(&self, cookie: &str) -> bool {
             let hello = self.get("/api/hello").header("cookie", cookie).send().await.unwrap().text().await.unwrap();
             hello.contains("\"signed_in\":true")
         }
     }
+
+    fn cookie_of(answer: &Response) -> String {
+        assert_eq!(answer.status(), 200);
+        let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_owned();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn said(answer: Response) -> (u16, String) {
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    }
+
+    const GAMES: &str = "{\"do\":\"games\",\"games\":[\"a\"]}";
+    const SHORT: &str = "The password needs at least 8 characters";
+    const FIXED: &str = "The password is set in the settings of the container";
 
     const LANGUAGES: [&str; 3] = ["de", "fr", "es"];
 
@@ -568,13 +769,225 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_password_set_nobody_gets_in() {
+    async fn without_a_password_the_page_is_open_at_home() {
         for password in [None, Some("")] {
             let p = page(&temp_dir(), password).await;
-            assert!(p.get("/api/hello").send().await.unwrap().text().await.unwrap().contains("\"password_set\":false"));
-            assert_eq!(p.open("").await.status(), 403);
-            assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 401);
+            let hello = p.hello("").await;
+            assert!(hello["password"] == "none" && hello["signed_in"] == true && hello["refused"] == false, "{hello}");
+            assert!(hello["password_set"].is_null() && hello["encrypted"] == false, "{hello}");
+            let key = hello["widget"].as_str().unwrap();
+            assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 200);
+            assert_eq!(p.post("/api/command/1", GAMES).send().await.unwrap().text().await.unwrap(), "a");
+            let other = p.post("/api/command/1", GAMES).header("origin", "https://evil.example").send().await.unwrap();
+            assert_eq!(other.status(), 403);
+            assert_eq!(said(p.open("").await).await, (403, "No password is set".into()));
+            assert_eq!(p.get(&format!("/api/widget/1?key={key}")).send().await.unwrap().status(), 200);
+            assert_eq!(p.get("/api/widget/1").send().await.unwrap().status(), 401);
+            p.beat.store(now() - 601, Ordering::Relaxed);
+            assert_eq!(p.get("/health").send().await.unwrap().status(), 503);
         }
+    }
+
+    #[tokio::test]
+    async fn without_a_password_another_name_for_the_server_opens_nothing() {
+        let p = page(&temp_dir(), None).await;
+        let widget = format!("/api/widget/1?key={}", p.hello("").await["widget"].as_str().unwrap());
+        for (name, value) in [
+            ("host", "dropster.example"),
+            ("host", "203.0.113.5:8080"),
+            ("x-forwarded-host", "dropster.example"),
+            ("forwarded", "for=192.168.1.9;host=dropster.example"),
+            ("x-forwarded-for", "203.0.113.5, 192.168.1.2"),
+        ] {
+            let private = [
+                p.get("/api/state/1"),
+                p.get(&widget),
+                p.post("/api/command/1", GAMES),
+                p.post("/api/add", ""),
+                p.post("/api/close", ""),
+                p.post("/api/open", "{\"password\":\"\"}"),
+                p.post("/api/password", "{\"new\":\"long enough\"}"),
+            ];
+            for request in private {
+                assert_eq!(said(request.header(name, value).send().await.unwrap()).await, (403, FAR.into()), "{name}");
+            }
+            for path in ["/", "/app.js", "/settings", "/health"] {
+                assert_eq!(p.get(path).header(name, value).send().await.unwrap().status(), 200, "{name} {path}");
+            }
+            let hello = p.get("/api/hello").header(name, value).send().await.unwrap().text().await.unwrap();
+            let hello: Value = serde_json::from_str(&hello).unwrap();
+            assert!(hello["refused"] == true && hello["signed_in"] == false && hello["password"] == "none", "{hello}");
+            assert!(hello["widget"].is_null() && hello["encrypted"].is_null(), "{hello}");
+        }
+        assert!(p.hello("").await["password"] == "none" && !p.crew.vault.root.join(SAVED).exists());
+        let p = page(&temp_dir(), Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let far = |path: &str| p.get(path).header("cookie", &cookie).header("host", "dropster.example").send();
+        assert_eq!(far("/api/state/1").await.unwrap().status(), 200);
+        let hello: Value = serde_json::from_str(&far("/api/hello").await.unwrap().text().await.unwrap()).unwrap();
+        assert!(hello["refused"] == false && hello["signed_in"] == true && hello["password"] == "container", "{hello}");
+    }
+
+    #[tokio::test]
+    async fn a_password_is_added_changed_and_removed_on_the_page() {
+        let dir = temp_dir();
+        let p = page(&dir, None).await;
+        let widget = p.hello("").await["widget"].clone();
+        for short in ["", "1234567", "\u{e4}\u{f6}\u{fc}\u{e4}\u{f6}\u{fc}\u{e4}"] {
+            assert_eq!(said(p.change("", json!({"new": short})).await).await, (409, SHORT.into()), "{short}");
+        }
+        assert_eq!(p.hello("").await["password"], "none");
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        let hello = p.hello(&cookie).await;
+        assert!(hello["password"] == "page" && hello["signed_in"] == true && hello["refused"] == false, "{hello}");
+        assert!(hello["widget"].is_string() && hello["widget"] != widget, "{hello}");
+        let nobody = p.hello("").await;
+        assert!(nobody["password"] == "page" && nobody["signed_in"] == false && nobody["widget"].is_null());
+        assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 401);
+        assert_eq!(p.change("", json!({"old": "the first one", "new": ""})).await.status(), 401);
+        let saved = files(&dir);
+        assert!(saved.iter().any(|(name, body)| name.ends_with(SAVED) && body.len() == 48), "{}", saved.len());
+        assert!(saved.iter().all(|(_, body)| !holds(body, "the first one")));
+        assert_eq!(said(p.open("the wrong one").await).await, (403, "Wrong password".into()));
+        let other = p.cookie("the first one").await;
+        let p = page(&dir, None).await;
+        assert!(p.signed_in(&cookie).await && p.signed_in(&other).await && p.hello("").await["password"] == "page");
+        for wrong in [json!({"old": "the wrong one", "new": "the second one"}), json!({"new": "the second one"})] {
+            assert_eq!(said(p.change(&cookie, wrong).await).await, (403, "Wrong password".into()));
+        }
+        let short = p.change(&cookie, json!({"old": "the first one", "new": "short"})).await;
+        assert_eq!(said(short).await, (409, SHORT.into()));
+        let second = cookie_of(&p.change(&cookie, json!({"old": "the first one", "new": "the second one"})).await);
+        assert!(!p.signed_in(&cookie).await && !p.signed_in(&other).await && p.signed_in(&second).await);
+        assert_eq!(p.open("the first one").await.status(), 403);
+        assert_eq!(p.open("the second one").await.status(), 200);
+        let gone = p.change(&second, json!({"old": "the second one", "new": ""})).await;
+        assert_eq!(gone.status(), 200);
+        assert!(gone.headers()["set-cookie"].to_str().unwrap().contains("Max-Age=0"));
+        let hello = p.hello("").await;
+        assert!(hello["password"] == "none" && hello["signed_in"] == true && hello["widget"] == widget, "{hello}");
+        assert!(!dir.join(SAVED).exists());
+        assert_eq!(page(&dir, None).await.hello("").await["password"], "none");
+    }
+
+    #[tokio::test]
+    async fn with_a_key_the_saved_password_is_encrypted() {
+        let dir = temp_dir();
+        let p = page_with(Vault::open(&dir, Some(KEY)), None).await;
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        let saved = files(&dir);
+        assert!(saved.iter().any(|(name, _)| name.ends_with(SAVED)));
+        assert!(saved.iter().all(|(_, body)| body.starts_with(b"DROPSTER") && !holds(body, "the first one")));
+        let closed = page(&dir, None).await;
+        let hello = closed.hello(&cookie).await;
+        assert!(hello["closed"].is_string() && hello["signed_in"] == false && hello["refused"] == false, "{hello}");
+        assert_eq!(closed.get("/api/state/1").send().await.unwrap().status(), 401);
+        assert_eq!(closed.change("", json!({"new": "the second one"})).await.status(), 401);
+        assert_eq!(files(&dir), saved);
+        assert!(page_with(Vault::open(&dir, Some(KEY)), None).await.signed_in(&cookie).await);
+        let plain = temp_dir();
+        assert_eq!(page(&plain, None).await.change("", json!({"new": "the first one"})).await.status(), 200);
+        assert!(Vault::open(&plain, Some(KEY)).taken.contains(&SAVED.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn the_password_of_the_container_wins_and_is_not_changed_on_the_page() {
+        let dir = temp_dir();
+        let cookie = cookie_of(&page(&dir, None).await.change("", json!({"new": "from the page"})).await);
+        let saved = files(&dir);
+        let p = page(&dir, Some("from the container")).await;
+        assert!(p.hello("").await["password"] == "container" && !p.signed_in(&cookie).await);
+        assert_eq!(p.open("from the page").await.status(), 403);
+        let inside = p.cookie("from the container").await;
+        for body in [
+            json!({"new": "another one"}),
+            json!({"old": "from the container", "new": "another one"}),
+            json!({"old": "from the page", "new": ""}),
+        ] {
+            assert_eq!(said(p.change(&inside, body).await).await, (409, FIXED.into()));
+        }
+        assert_eq!(p.change("", json!({"new": "another one"})).await.status(), 401);
+        assert!(p.signed_in(&inside).await);
+        assert_eq!(files(&dir), saved);
+        let p = page(&dir, None).await;
+        assert!(p.hello("").await["password"] == "page" && p.signed_in(&cookie).await);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_old_password_counts_like_a_wrong_sign_in() {
+        let p = page(&temp_dir(), None).await;
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        for _ in 0..3 {
+            assert_eq!(p.change(&cookie, json!({"old": "the wrong one", "new": ""})).await.status(), 403);
+        }
+        for _ in 0..2 {
+            assert_eq!(p.open("the wrong one").await.status(), 403);
+        }
+        for answer in
+            [p.change(&cookie, json!({"old": "the first one", "new": ""})).await, p.open("the first one").await]
+        {
+            let (status, text) = said(answer).await;
+            assert!(status == 429 && text.starts_with("Too many wrong passwords, try again in "), "{status} {text}");
+        }
+        assert!(p.hello("").await["password"] == "page" && p.signed_in(&cookie).await);
+    }
+
+    #[tokio::test]
+    async fn when_saving_fails_nothing_changes() {
+        let dir = temp_dir();
+        let (p, file) = (page(&dir, None).await, dir.join(SAVED));
+        std::fs::create_dir(&file).unwrap();
+        let failed = p.change("", json!({"new": "the first one"})).await;
+        assert!(failed.status() == 500 && failed.headers().get("set-cookie").is_none());
+        assert!(!failed.text().await.unwrap().contains("the first one"));
+        assert_eq!(p.hello("").await["password"], "none");
+        std::fs::remove_dir(&file).unwrap();
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        let saved = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        for new in ["", "the second one"] {
+            let failed = p.change(&cookie, json!({"old": "the first one", "new": new})).await;
+            assert!(failed.status() == 500 && failed.headers().get("set-cookie").is_none(), "{new}");
+        }
+        assert!(p.hello("").await["password"] == "page" && p.signed_in(&cookie).await);
+        assert_eq!(p.open("the first one").await.status(), 200);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, saved).unwrap();
+        assert!(page(&dir, None).await.signed_in(&cookie).await);
+    }
+
+    #[tokio::test]
+    async fn a_new_password_ends_the_open_streams() {
+        let p = page(&temp_dir(), None).await;
+        let open = |cookie: String| async {
+            let mut stream = p.get("/api/state/1").header("cookie", cookie).send().await.unwrap();
+            assert!(stream.chunk().await.unwrap().unwrap().starts_with(b"event: people"));
+            stream
+        };
+        let mut stream = open(String::new()).await;
+        let first = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        assert!(stream.chunk().await.unwrap().is_none());
+        let mut stream = open(first.clone()).await;
+        let second = cookie_of(&p.change(&first, json!({"old": "the first one", "new": "the second one"})).await);
+        assert!(stream.chunk().await.unwrap().is_none());
+        let mut stream = open(second.clone()).await;
+        assert_eq!(p.change(&second, json!({"old": "the second one", "new": ""})).await.status(), 200);
+        assert!(stream.chunk().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cookie_and_a_widget_address_from_before_still_fit() {
+        let dir = temp_dir();
+        std::fs::write(dir.join(super::KEY), [7; 32]).unwrap();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &[&[7; 32][..], b"one"].concat());
+        let hex = |text: &str| -> String {
+            hmac::sign(&key, text.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let ends = (now() + 1000).to_string();
+        let p = page(&dir, Some("one")).await;
+        assert!(p.signed_in(&format!("dropster={ends}.{}", hex(&ends))).await);
+        assert_eq!(p.get(&format!("/api/widget/1?key={}", hex(WIDGET))).send().await.unwrap().status(), 200);
     }
 
     #[tokio::test]
@@ -626,25 +1039,162 @@ mod tests {
         for bad in [head.to_owned(), format!("{head}."), format!("{head}.00"), later, "dropster=".into()] {
             assert!(!p.signed_in(&bad).await, "{bad}");
         }
-        let door = Door::new(&Vault::open(&temp_dir(), None), "one").unwrap();
+        let door = Door::new(b"secret", Some("one"), None);
         let cookie = door.cookie(1000);
         assert!(door.knows(&cookie, 1000 + DAYS * 86400 - 1) && !door.knows(&cookie, 1000 + DAYS * 86400));
     }
 
+    #[tokio::test]
+    async fn wrong_passwords_are_slowed_down() {
+        let mut saved = b"sixteen letters!".to_vec();
+        saved.extend(stretch(&saved, b"right"));
+        for door in [Door::new(b"secret", Some("right"), None), Door::new(b"secret", None, Some(saved))] {
+            for _ in 0..4 {
+                assert!(matches!(door.open("wrong", 100).await, Opened::Wrong));
+            }
+            assert!(matches!(door.open("right", 100).await, Opened::Yes(_)));
+            for _ in 0..5 {
+                assert!(matches!(door.open("wrong", 100).await, Opened::Wrong));
+            }
+            assert!(matches!(door.open("right", 129).await, Opened::Wait(1)));
+            assert!(matches!(door.open("wrong", 130).await, Opened::Wrong));
+            assert!(matches!(door.open("right", 131).await, Opened::Wait(29)));
+            assert!(matches!(door.open("right", 160).await, Opened::Yes(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_saved_password_opens_for_nobody() {
+        for saved in [vec![], b"short".to_vec(), vec![0; 47], vec![0; 49]] {
+            let door = Door::new(b"secret", None, Some(saved));
+            assert!(door.name() == "page" && matches!(door.open("", 100).await, Opened::Wrong));
+        }
+    }
+
     #[test]
-    fn wrong_passwords_are_slowed_down() {
-        let door = Door::new(&Vault::open(&temp_dir(), None), "right").unwrap();
-        for _ in 0..4 {
-            assert!(matches!(door.open("wrong", 100), Opened::Wrong));
+    fn only_names_and_addresses_of_the_own_network_are_local() {
+        let near = [
+            "192.168.1.5",
+            "192.168.1.5:8080",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255:80",
+            "127.0.0.1",
+            "169.254.3.4",
+            "100.64.0.1",
+            "100.127.255.255",
+            "192.168.1.5.",
+            "[::1]",
+            "[::1]:8080",
+            "::1",
+            "[fd12:3456::1]:8080",
+            "[fe80::1]",
+            "[::ffff:192.168.1.5]:8080",
+            "localhost",
+            "LocalHost:8080",
+            "tower",
+            "Tower.:8080",
+            "tower.local",
+            "TOWER.LOCAL.:8080",
+            "nas.lan",
+            "nas.home",
+            "nas.home.arpa",
+            "nas.internal",
+            "nas.localdomain",
+            "dropster.localhost",
+            "a.b.lan",
+        ];
+        for host in near {
+            assert!(local(host), "{host}");
         }
-        assert!(matches!(door.open("right", 100), Opened::Yes(_)));
-        for _ in 0..5 {
-            assert!(matches!(door.open("wrong", 100), Opened::Wrong));
+        let far = [
+            "",
+            ".",
+            ":8080",
+            "dropster.example",
+            "dropster.example:8080",
+            "dropster.example.",
+            "evil.example:192.168.1.5",
+            "192.168.1.5.evil.example",
+            "192.168.1.5@evil.example",
+            "localhost.evil.example",
+            "evil.example/tower",
+            "evil.example#.local",
+            "evil.example?.local",
+            "evil.xlocal",
+            "nas.fritz.box",
+            "nas.tail1234.ts.net",
+            "nas.arpa",
+            "8.8.8.8",
+            "203.0.113.5:8080",
+            "172.32.0.1",
+            "100.128.0.1",
+            "100.63.255.255",
+            "0.0.0.0",
+            "192.168.1",
+            "192.168.1.5:port",
+            "192.168.1.5:",
+            "[2001:db8::1]",
+            "2001:db8::1",
+            "[::ffff:8.8.8.8]",
+            "[::]",
+            "[192.168.1.5",
+            "[fe80::1%25eth0]",
+            "tower local",
+            "t\u{f6}wer",
+        ];
+        for host in far {
+            assert!(!local(host), "{host}");
         }
-        assert!(matches!(door.open("right", 129), Opened::Wait(1)));
-        assert!(matches!(door.open("wrong", 130), Opened::Wrong));
-        assert!(matches!(door.open("right", 131), Opened::Wait(29)));
-        assert!(matches!(door.open("right", 160), Opened::Yes(_)));
+    }
+
+    #[test]
+    fn at_home_needs_a_local_caller_a_local_name_and_nothing_public_on_the_way() {
+        let ask = |peer: Option<&str>, uri: &str, headers: &[(&str, &str)]| {
+            let mut request = HttpRequest::builder().uri(uri);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let mut request = request.body(axum::body::Body::empty()).unwrap();
+            if let Some(peer) = peer {
+                request.extensions_mut().insert(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 5000)));
+            }
+            at_home(&request)
+        };
+        let host = ("host", "192.168.1.5:8080");
+        assert!(ask(Some("192.168.1.9"), "/api/add", &[host]));
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[("host", "tower.local")]));
+        assert!(ask(Some("::ffff:10.0.0.2"), "http://tower:8080/api/add", &[host]));
+        let through = [
+            host,
+            ("x-forwarded-for", "192.168.1.9, 10.0.0.1"),
+            ("x-forwarded-host", "tower"),
+            ("x-real-ip", "fd00::2"),
+        ];
+        assert!(ask(Some("127.0.0.1"), "/api/add", &through));
+        assert!(ask(
+            Some("127.0.0.1"),
+            "/api/add",
+            &[host, ("forwarded", "for=\"[fd00::2]:4711\";Host=tower;proto=http, FOR=unknown")]
+        ));
+        assert!(!ask(None, "/api/add", &[host]));
+        assert!(!ask(Some("203.0.113.5"), "/api/add", &[host]));
+        assert!(!ask(Some("2001:db8::1"), "/api/add", &[host]));
+        assert!(!ask(Some("192.168.1.9"), "/api/add", &[]));
+        assert!(!ask(Some("192.168.1.9"), "/api/add", &[host, ("host", "dropster.example")]));
+        assert!(!ask(Some("192.168.1.9"), "http://dropster.example/api/add", &[host]));
+        for (name, value) in [
+            ("x-forwarded-host", "dropster.example"),
+            ("x-forwarded-host", "tower, dropster.example"),
+            ("x-forwarded-for", "192.168.1.9, 203.0.113.5"),
+            ("x-forwarded-for", "2001:db8::1"),
+            ("x-real-ip", "203.0.113.5"),
+            ("forwarded", "for=192.168.1.9;host=dropster.example"),
+            ("forwarded", "for=192.168.1.9, For=\"[2001:db8::1]:4711\""),
+            ("forwarded", "for=192.168.1.9;HOST = \"dropster.example\""),
+        ] {
+            assert!(!ask(Some("127.0.0.1"), "/api/add", &[host, (name, value)]), "{name}: {value}");
+        }
     }
 
     #[tokio::test]

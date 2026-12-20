@@ -204,6 +204,11 @@ nav [aria-current] svg{color:var(--k)}
 .events .claimed i{background:var(--live)}.events .switched i{background:var(--blue)}.events .problem i{background:var(--away)}.events .news i{background:var(--badge)}
 .ask{display:flex;gap:10px;margin-top:14px;max-width:520px}
 .ask input{flex:1;max-width:none;min-width:0}
+.secret{display:grid;gap:10px;margin-top:14px;max-width:340px}
+.secret input{max-width:none}
+.secret .bad{color:var(--warn)}
+.secret .bad:empty{display:none}
+.secret .acts{margin-top:6px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .chips li{display:flex;align-items:center;gap:4px;background:var(--low);border-radius:999px;padding:4px 4px 4px 14px;font-weight:600;min-width:0}
 .chips button{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:var(--dim)}
