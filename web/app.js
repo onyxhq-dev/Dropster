@@ -244,6 +244,8 @@ const secondsLeft = drop => (drop ? Math.max(0, drop.need * 60 - ahead()) : 0);
 const daysAfter = drop => (drop ? drop.times - drop.done - 1 : 0);
 const waiting = () => now() - lastSign() > 180;
 const timedDrops = c => c.drops.filter(d => d.required > 0 && !d.sub).sort((a, b) => a.required - b.required);
+const onTrack = c => timedDrops(c).filter(d => !d.skip || d.claimed);
+const startOf = (c, drop) => (c.event ? 0 : Math.max(0, ...onTrack(c).map(d => d.required).filter(r => r < drop.required)));
 
 function watching() {
   if (!S.current) return '';
@@ -405,7 +407,7 @@ function channels() {
 function track(c) {
   let from = 0;
   const columns = [];
-  const stops = timedDrops(c).filter(d => !d.skip || d.claimed).map(drop => {
+  const stops = onTrack(c).map(drop => {
     const state = drop.claimed ? ' done' : drop.id === S.current?.drop ? ' cur' : '';
     const stop = h('li', { class: 'stop' + state, data: { share: `${c.id}|${drop.id}|${from}` } },
       h('u'), picture(drop.image, 'pic'), h('strong', { title: drop.name }, drop.name), h('span', { class: 'num' }, timed('need', drop.id)));
@@ -1268,9 +1270,31 @@ function tick() {
     if (drop) e.style.setProperty('--p', share(campaign(id), drop, Number(from)).toFixed(1) + '%');
   }
   $('who')?.classList.toggle('wait', Boolean(S.current) && waiting());
-  const level = currentDrop() ? share(currentCampaign(), currentDrop(), 0) : 0;
+  const [c, drop] = [currentCampaign(), currentDrop()];
+  const level = drop ? share(c, drop, startOf(c, drop)) : 0;
   document.querySelector('.bar .brand i').style.setProperty('--lv', level.toFixed(1) + '%');
+  water = [Math.round(level), tone(c)];
+  tabIcon();
 }
+
+let logo = '';
+let water = null;
+let wave = 0;
+fetch('/icon.svg').then(answer => answer.text()).then(svg => (logo = svg)).catch(() => {});
+function tabIcon() {
+  if (!logo || !water) return;
+  const [level, color] = water;
+  const surface = `<clipPath id="w"><path d="M${wave * 3.5 - 28} ${63.5 - level * 0.625}q7-7 14 0t14 0t14 0t14 0t14 0t14 0V64H-28z"/></clipPath>`;
+  const address = 'data:image/svg+xml,' + encodeURIComponent(logo.replace(/<path fill="#40c8ff" (d="[^"]+")\/>/, (_, drop) =>
+    `${surface}<path fill="#8e8e9a" fill-opacity=".5" ${drop}/><path clip-path="url(#w)" fill="${color === PLAIN ? '#40c8ff' : color}" ${drop}/>`));
+  const tab = document.querySelector('link[rel=icon]');
+  if (tab.href !== address) tab.href = address;
+}
+setInterval(() => {
+  if (document.hidden || !water?.[0] || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  wave = (wave + 1) % 8;
+  tabIcon();
+}, 200);
 
 function gate(passwordSet) {
   $('app').hidden = true;
