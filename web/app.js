@@ -1273,9 +1273,8 @@ function tick() {
   }
   $('who')?.classList.toggle('wait', Boolean(S.current) && waiting());
   const [c, drop] = [currentCampaign(), currentDrop()];
-  const level = drop ? share(c, drop, startOf(c, drop)) : 0;
-  document.querySelector('.bar .brand i').style.setProperty('--lv', level.toFixed(1) + '%');
-  water = [Math.round(level), tone(c)];
+  water = [drop ? Math.round(share(c, drop, startOf(c, drop))) : 0, tone(c)];
+  document.querySelector('.bar .brand i').style.setProperty('--lv', water[0] + '%');
   tabIcon();
 }
 
@@ -1285,18 +1284,19 @@ let wave = 0;
 fetch('/icon.svg').then(answer => answer.text()).then(svg => (logo = svg)).catch(() => {});
 function tabIcon() {
   if (!logo || !water) return;
-  const [level, color] = water;
-  const surface = `<clipPath id="w"><path d="M${wave * 3.5 - 28} ${63.5 - level * 0.625}q7-7 14 0t14 0t14 0t14 0t14 0t14 0V64H-28z"/></clipPath>`;
+  const [goal, color] = water;
+  const level = document.hidden ? goal : parseFloat(getComputedStyle(document.querySelector('.bar .brand i')).getPropertyValue('--lv'));
+  const surface = `<clipPath id="w"><path d="M${wave * 0.875 - 28} ${63.5 - level * 0.625}q7-7 14 0t14 0t14 0t14 0t14 0t14 0V64H-28z"/></clipPath>`;
   const address = 'data:image/svg+xml,' + encodeURIComponent(logo.replace(/<path fill="#40c8ff" (d="[^"]+")\/>/, (_, drop) =>
     `${surface}<path fill="#8e8e9a" fill-opacity=".5" ${drop}/><path clip-path="url(#w)" fill="${color === PLAIN ? '#40c8ff' : color}" ${drop}/>`));
   const tab = document.querySelector('link[rel=icon]');
   if (tab.href !== address) tab.href = address;
 }
 setInterval(() => {
-  if (document.hidden || !water?.[0] || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  wave = (wave + 1) % 8;
+  if (document.hidden || !water || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  wave = (wave + 1) % 32;
   tabIcon();
-}, 200);
+}, 50);
 
 function gate(passwordSet, closed) {
   $('app').hidden = true;
