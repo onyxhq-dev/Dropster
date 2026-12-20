@@ -54,7 +54,9 @@ The page is at `http://your-server:8477`. It has no encryption of its own, so ke
 |---|---|
 | `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
-| `ghcr.io/onyxhq-dev/dropster:0.1.0` | One release that never changes. |
+| `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
+
+The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
 They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines.
 
