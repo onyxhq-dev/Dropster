@@ -62,10 +62,12 @@ The page is at `http://your-server:8477`. It has no encryption of its own, so ke
 
 ## Password
 
-Dropster needs no password, so everybody in your home network can open it. To change that, click Add a password under Settings, General.
+Dropster needs no password, so everybody who can reach the page can use it. To change that, click Add a password under Settings, General.
 
-- Without a password it only opens with an address inside your home network, like `http://192.168.1.10:8477` or `http://tower.local:8477`. Behind a domain of your own it needs a password first.
-- Add a password before the port can be reached from the internet, for example on a rented server, with a forwarded port or with public IPv6. Docker can hide where a visitor comes from, and Dropster then takes strangers for people in your home network.
+- Without a password it opens with an address inside your home network, like `http://192.168.1.10:8477` or `http://tower.local:8477`, and behind a reverse proxy with a domain of your own, like `https://dropster.example`.
+- **Behind a reverse proxy that can be reached from the internet, everybody who knows the address can use Dropster. A stranger could even set a password and lock you out. Add a password first.**
+- Add a password too before the port itself can be reached from the internet, for example on a rented server, with a forwarded port or with public IPv6. Docker can hide where a visitor comes from, and Dropster then takes strangers for people in your home network.
+- Without a password, a domain with a port in the address, like `http://dropster.example:8477`, does not open, because other websites could use Dropster that way. Behind a proxy with https it opens with a port too. For the same reason, without a password Dropster itself should not sit on plain http port 80, and a proxy that passes on every name should not use plain http at all.
 - Forgot it? Stop Dropster, delete `config/password.hash` in the data folder and start it again, then it opens without one. Or set `PASSWORD` in the settings of the container, it always wins over the one from the page.
 
 ## Versions

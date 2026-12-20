@@ -50,7 +50,7 @@ async fn run(port: u16) -> Result<()> {
     } else {
         if mode == "none" {
             println!(
-                "No password is set, everybody in the network can open the page. Add one before the port can be reached from the internet"
+                "No password is set, everybody who can reach the page can use it. Add one before it can be reached from the internet"
             );
         }
         crew.start()?;

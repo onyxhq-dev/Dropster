@@ -36,8 +36,7 @@ const MAX_BODY: usize = 1024 * 1024;
 const SILENCE: i64 = 10 * 60;
 const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
-const FAR: &str = "Without a password Dropster only opens with the IP address of the server";
-const NAMED: [&str; 4] = ["host", "x-forwarded-host", "x-forwarded-for", "x-real-ip"];
+const FAR: &str = "Without a password this address does not open, because strangers or other websites could use it";
 const ENDS: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
@@ -209,12 +208,12 @@ fn local_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn local(host: &str) -> bool {
+fn opens(host: &str, secure: bool) -> bool {
     let host = host.trim().to_ascii_lowercase();
     let port = |(_, port): &(&str, &str)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
-    let name = match host.parse::<Ipv6Addr>() {
-        Ok(_) => &host,
-        Err(_) => host.rsplit_once(':').filter(port).map_or(&*host, |(name, _)| name),
+    let (name, port) = match host.parse::<Ipv6Addr>() {
+        Ok(_) => (&*host, false),
+        Err(_) => host.rsplit_once(':').filter(port).map_or((&*host, false), |(name, _)| (name, true)),
     };
     let name = name.strip_suffix('.').unwrap_or(name);
     let name = name.strip_prefix('[').and_then(|name| name.strip_suffix(']')).unwrap_or(name);
@@ -222,20 +221,23 @@ fn local(host: &str) -> bool {
         return local_ip(ip);
     }
     let letters = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    letters && (!name.contains('.') || ENDS.iter().any(|end| name.ends_with(end)))
+    let number = name.rsplit('.').next().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()));
+    let near = !name.contains('.') || ENDS.iter().any(|end| name.ends_with(end));
+    letters && (near || !number && (!port || secure))
 }
 
 fn at_home(request: &HttpRequest) -> bool {
     let headers = request.headers();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|peer| local_ip(peer.0.ip()));
-    let all = |name| headers.get_all(name).iter().flat_map(|value| value.to_str().unwrap_or("?").split(','));
-    let forwarded = all("forwarded").flat_map(|one| one.split(';')).filter_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        ["for", "host"].contains(&&*name.trim().to_ascii_lowercase()).then(|| value.trim().trim_matches('"'))
-    });
-    peer && headers.contains_key(header::HOST)
-        && request.uri().host().is_none_or(local)
-        && NAMED.into_iter().flat_map(all).chain(forwarded).all(local)
+    let secure = headers.contains_key("sec-fetch-site");
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|host| host.to_str().ok());
+    let near = |(_, host): (&str, &str)| opens(host, secure);
+    let origin = |o: &HeaderValue| o.to_str().ok().and_then(|o| o.split_once("://")).is_some_and(near);
+    peer && hosts.next().is_none()
+        && host.is_some_and(|host| opens(host, secure))
+        && headers.get_all(header::ORIGIN).iter().all(origin)
+        && request.uri().authority().is_none_or(|target| opens(target.as_str(), secure))
 }
 
 impl App {
@@ -337,12 +339,13 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
         .route("/api/close", post(close))
         .route("/api/password", post(password))
         .route_layer(from_fn_with_state(app.clone(), only_signed_in));
-    let near = Router::new()
-        .route("/api/open", post(open))
+    let near = Router::new().route("/api/open", post(open)).route_layer(from_fn_with_state(app.clone(), only_near));
+    let mut router = Router::new()
+        .route("/api/hello", get(hello))
+        .route("/health", get(health))
         .route("/api/widget/{seat}", get(widget))
-        .route_layer(from_fn_with_state(app.clone(), only_near));
-    let mut router =
-        Router::new().route("/api/hello", get(hello)).route("/health", get(health)).merge(inside).merge(near);
+        .merge(inside)
+        .merge(near);
     let (_, kind, body) = FILES[0];
     for (path, kind, body) in FILES.into_iter().chain(PAGES.map(|path| (path, kind, body))) {
         let keep = if kind == "font/woff2" { "max-age=31536000, immutable" } else { "no-cache" };
@@ -356,7 +359,10 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
 fn from_another_site(request: &HttpRequest) -> bool {
     let text = |name: HeaderName| request.headers().get(name).and_then(|v| v.to_str().ok());
     let here = text(header::HOST).unwrap_or_default();
+    let ours = text(HeaderName::from_static("x-dropster")) == Some("1")
+        && request.headers().get_all("sec-fetch-site").iter().all(|site| site == "same-origin");
     request.method() == Method::POST
+        && !ours
         && text(header::ORIGIN).is_some_and(|o| o.split_once("://").is_none_or(|(_, host)| host != here))
 }
 
@@ -507,7 +513,7 @@ async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
             return Some((Ok::<_, Infallible>(event), (page, people, ended)));
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+    ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())).into_response()
 }
 
 async fn health(State(app): Shared) -> StatusCode {
@@ -802,19 +808,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_password_another_name_for_the_server_opens_nothing() {
+    async fn without_a_password_the_page_opens_behind_a_proxy() {
+        let p = page(&temp_dir(), None).await;
+        for through in [
+            &[("host", "dropster.example")][..],
+            &[("host", "dropster.example:8443"), ("sec-fetch-site", "same-origin")],
+            &[("host", "dropster.example:8443"), ("sec-fetch-site", "none")],
+            &[("x-forwarded-host", "dropster.example:8443")],
+            &[("forwarded", "for=203.0.113.5;host=dropster.example")],
+            &[("x-forwarded-for", "203.0.113.5, 192.168.1.2"), ("x-real-ip", "203.0.113.5")],
+        ] {
+            let with = |mut request: RequestBuilder| {
+                for (name, value) in through {
+                    request = request.header(*name, *value);
+                }
+                request.send()
+            };
+            let hello: Value =
+                serde_json::from_str(&with(p.get("/api/hello")).await.unwrap().text().await.unwrap()).unwrap();
+            assert!(
+                hello["refused"] == false && hello["signed_in"] == true && hello["widget"].is_string(),
+                "{through:?}"
+            );
+            assert_eq!(with(p.get("/api/state/1")).await.unwrap().status(), 200, "{through:?}");
+            assert_eq!(
+                said(with(p.post("/api/command/1", GAMES)).await.unwrap()).await,
+                (200, "a".into()),
+                "{through:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_password_a_click_from_a_strange_page_is_refused() {
+        let p = page(&temp_dir(), None).await;
+        let click = |origin: &str, site: Option<&str>| {
+            let request = p.post("/api/command/1", GAMES).header("origin", origin).header("x-dropster", "1");
+            site.into_iter().fold(request, |r, site| r.header("sec-fetch-site", site)).send()
+        };
+        for (origin, site) in [
+            ("http://evil.example:8080", None),
+            ("http://203.0.113.5", None),
+            ("https://203.0.113.5:8443", Some("same-origin")),
+            ("null", None),
+            ("null", Some("same-origin")),
+            ("evil.example", None),
+        ] {
+            assert_eq!(said(click(origin, site).await.unwrap()).await, (403, FAR.into()), "{origin}");
+        }
+        for (origin, site) in [
+            (&*p.at, None),
+            ("http://tower:8477", None),
+            ("http://192.168.1.10:8477", None),
+            ("http://dropster.example", None),
+            ("https://dropster.example", Some("same-origin")),
+            ("https://dropster.example:8443", Some("same-origin")),
+        ] {
+            assert_eq!(said(click(origin, site).await.unwrap()).await, (200, "a".into()), "{origin}");
+        }
+        let two = p.post("/api/command/1", GAMES).header("x-dropster", "1").header("origin", &p.at);
+        let two = two.header("origin", "http://evil.example:8080").send();
+        assert_eq!(said(two.await.unwrap()).await, (403, FAR.into()));
+    }
+
+    #[tokio::test]
+    async fn without_a_password_a_strange_address_opens_nothing() {
         let p = page(&temp_dir(), None).await;
         let widget = format!("/api/widget/1?key={}", p.hello("").await["widget"].as_str().unwrap());
-        for (name, value) in [
-            ("host", "dropster.example"),
-            ("host", "203.0.113.5:8080"),
-            ("x-forwarded-host", "dropster.example"),
-            ("forwarded", "for=192.168.1.9;host=dropster.example"),
-            ("x-forwarded-for", "203.0.113.5, 192.168.1.2"),
+        for (value, site) in [
+            ("dropster.example:8477", None),
+            ("203.0.113.5", None),
+            ("203.0.113.5:8080", Some("same-origin")),
+            ("dropster.example, tower", None),
         ] {
+            let with = |request: RequestBuilder| {
+                site.into_iter().fold(request.header("host", value), |r, site| r.header("sec-fetch-site", site)).send()
+            };
             let private = [
                 p.get("/api/state/1"),
-                p.get(&widget),
                 p.post("/api/command/1", GAMES),
                 p.post("/api/add", ""),
                 p.post("/api/close", ""),
@@ -822,20 +893,21 @@ mod tests {
                 p.post("/api/password", "{\"new\":\"long enough\"}"),
             ];
             for request in private {
-                assert_eq!(said(request.header(name, value).send().await.unwrap()).await, (403, FAR.into()), "{name}");
+                assert_eq!(said(with(request).await.unwrap()).await, (403, FAR.into()), "{value}");
             }
-            for path in ["/", "/app.js", "/settings", "/health"] {
-                assert_eq!(p.get(path).header(name, value).send().await.unwrap().status(), 200, "{name} {path}");
+            for path in ["/", "/app.js", "/settings", "/health", &widget] {
+                assert_eq!(with(p.get(path)).await.unwrap().status(), 200, "{value} {path}");
             }
-            let hello = p.get("/api/hello").header(name, value).send().await.unwrap().text().await.unwrap();
-            let hello: Value = serde_json::from_str(&hello).unwrap();
+            assert_eq!(with(p.get("/api/widget/1")).await.unwrap().status(), 401, "{value}");
+            let hello: Value =
+                serde_json::from_str(&with(p.get("/api/hello")).await.unwrap().text().await.unwrap()).unwrap();
             assert!(hello["refused"] == true && hello["signed_in"] == false && hello["password"] == "none", "{hello}");
             assert!(hello["widget"].is_null() && hello["encrypted"].is_null(), "{hello}");
         }
         assert!(p.hello("").await["password"] == "none" && !p.crew.vault.root.join(SAVED).exists());
         let p = page(&temp_dir(), Some("one")).await;
         let cookie = p.cookie("one").await;
-        let far = |path: &str| p.get(path).header("cookie", &cookie).header("host", "dropster.example").send();
+        let far = |path: &str| p.get(path).header("cookie", &cookie).header("host", "203.0.113.5:8080").send();
         assert_eq!(far("/api/state/1").await.unwrap().status(), 200);
         let hello: Value = serde_json::from_str(&far("/api/hello").await.unwrap().text().await.unwrap()).unwrap();
         assert!(hello["refused"] == false && hello["signed_in"] == true && hello["password"] == "container", "{hello}");
@@ -1095,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn only_names_and_addresses_of_the_own_network_are_local() {
+    fn an_address_opens_when_it_is_local_or_a_name_from_a_proxy() {
         let near = [
             "192.168.1.5",
             "192.168.1.5:8080",
@@ -1128,33 +1200,44 @@ mod tests {
             "a.b.lan",
         ];
         for host in near {
-            assert!(local(host), "{host}");
+            assert!(opens(host, false) && opens(host, true), "{host}");
         }
-        let far = [
-            "",
-            ".",
-            ":8080",
+        let named = [
             "dropster.example",
-            "dropster.example:8080",
-            "dropster.example.",
-            "evil.example:192.168.1.5",
+            "Dropster.Example.",
             "192.168.1.5.evil.example",
-            "192.168.1.5@evil.example",
             "localhost.evil.example",
-            "evil.example/tower",
-            "evil.example#.local",
-            "evil.example?.local",
             "evil.xlocal",
             "nas.fritz.box",
             "nas.tail1234.ts.net",
             "nas.arpa",
+        ];
+        for host in named {
+            assert!(opens(host, false) && opens(host, true), "{host}");
+            let port = format!("{host}:8443");
+            assert!(!opens(&port, false) && opens(&port, true), "{port}");
+        }
+        let far = [
+            "8.8.8.8:443",
+            "[2001:db8::1]:443",
+            "dropster.example:",
+            "dropster.example:80:80",
+            "192.168.1",
+            "dropster.example.8",
+            "",
+            ".",
+            ":8080",
+            "evil.example:192.168.1.5",
+            "192.168.1.5@evil.example",
+            "evil.example/tower",
+            "evil.example#.local",
+            "evil.example?.local",
             "8.8.8.8",
             "203.0.113.5:8080",
             "172.32.0.1",
             "100.128.0.1",
             "100.63.255.255",
             "0.0.0.0",
-            "192.168.1",
             "192.168.1.5:port",
             "192.168.1.5:",
             "[2001:db8::1]",
@@ -1167,12 +1250,12 @@ mod tests {
             "t\u{f6}wer",
         ];
         for host in far {
-            assert!(!local(host), "{host}");
+            assert!(!opens(host, false) && !opens(host, true), "{host}");
         }
     }
 
     #[test]
-    fn at_home_needs_a_local_caller_a_local_name_and_nothing_public_on_the_way() {
+    fn at_home_needs_a_local_caller_and_one_address_that_opens() {
         let ask = |peer: Option<&str>, uri: &str, headers: &[(&str, &str)]| {
             let mut request = HttpRequest::builder().uri(uri);
             for (name, value) in headers {
@@ -1205,18 +1288,35 @@ mod tests {
         assert!(!ask(Some("2001:db8::1"), "/api/add", &[host]));
         assert!(!ask(Some("192.168.1.9"), "/api/add", &[]));
         assert!(!ask(Some("192.168.1.9"), "/api/add", &[host, ("host", "dropster.example")]));
-        assert!(!ask(Some("192.168.1.9"), "http://dropster.example/api/add", &[host]));
+        assert!(!ask(Some("192.168.1.9"), "/api/add", &[host, host]));
+        assert!(!ask(Some("192.168.1.9"), "http://203.0.113.5/api/add", &[host]));
+        assert!(!ask(Some("192.168.1.9"), "http://dropster.example:8477/api/add", &[host]));
+        assert!(!ask(Some("192.168.1.9"), "http://tower@dropster.example/api/add", &[host]));
+        assert!(ask(Some("192.168.1.9"), "http://dropster.example/api/add", &[host]));
+        let named = ("host", "dropster.example:8443");
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[("host", "dropster.example")]));
+        assert!(!ask(Some("172.17.0.1"), "/api/add", &[named]));
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[named, ("sec-fetch-site", "same-origin")]));
+        assert!(!ask(Some("203.0.113.5"), "/api/add", &[named, ("sec-fetch-site", "same-origin")]));
+        assert!(!ask(Some("172.17.0.1"), "/api/add", &[("host", "203.0.113.5:8443"), ("sec-fetch-site", "none")]));
+        let secure = ("sec-fetch-site", "same-origin");
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[host, ("origin", "http://tower.local:8477")]));
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[host, ("origin", "https://dropster.example")]));
+        assert!(ask(Some("172.17.0.1"), "/api/add", &[host, secure, ("origin", "https://dropster.example:8443")]));
+        assert!(!ask(Some("172.17.0.1"), "/api/add", &[host, ("origin", "http://dropster.example:8477")]));
+        assert!(!ask(Some("172.17.0.1"), "/api/add", &[host, secure, ("origin", "null")]));
+        assert!(!ask(
+            Some("172.17.0.1"),
+            "/api/add",
+            &[host, ("origin", "http://tower"), ("origin", "http://e.example:1")]
+        ));
         for (name, value) in [
-            ("x-forwarded-host", "dropster.example"),
-            ("x-forwarded-host", "tower, dropster.example"),
+            ("x-forwarded-host", "dropster.example:8443"),
             ("x-forwarded-for", "192.168.1.9, 203.0.113.5"),
-            ("x-forwarded-for", "2001:db8::1"),
             ("x-real-ip", "203.0.113.5"),
-            ("forwarded", "for=192.168.1.9;host=dropster.example"),
-            ("forwarded", "for=192.168.1.9, For=\"[2001:db8::1]:4711\""),
-            ("forwarded", "for=192.168.1.9;HOST = \"dropster.example\""),
+            ("forwarded", "for=203.0.113.5;host=dropster.example"),
         ] {
-            assert!(!ask(Some("127.0.0.1"), "/api/add", &[host, (name, value)]), "{name}: {value}");
+            assert!(ask(Some("127.0.0.1"), "/api/add", &[host, (name, value)]), "{name}: {value}");
         }
     }
 
@@ -1229,6 +1329,24 @@ mod tests {
         assert_eq!(games().header("origin", &p.at).send().await.unwrap().status(), 200);
         for other in ["https://evil.example", "null", "http://127.0.0.1:1"] {
             assert_eq!(games().header("origin", other).send().await.unwrap().status(), 403, "{other}");
+        }
+        let proxied = |name, value| games().header("origin", "https://dropster.example").header(name, value).send();
+        assert_eq!(proxied("x-dropster", "1").await.unwrap().status(), 200);
+        for (name, value) in [("sec-fetch-site", "same-origin"), ("x-dropster", "0"), ("x-other", "1")] {
+            assert_eq!(proxied(name, value).await.unwrap().status(), 403, "{name}: {value}");
+        }
+        let ours = |site| {
+            games()
+                .header("origin", "https://dropster.example")
+                .header("x-dropster", "1")
+                .header("sec-fetch-site", site)
+                .send()
+        };
+        assert_eq!(ours("same-origin").await.unwrap().status(), 200);
+        for site in ["cross-site", "same-site", "none", "Same-Origin", ""] {
+            assert_eq!(ours(site).await.unwrap().status(), 403, "{site}");
+            let same = games().header("origin", &p.at).header("x-dropster", "1").header("sec-fetch-site", site);
+            assert_eq!(same.send().await.unwrap().status(), 200, "{site}");
         }
         let refused = p.post("/api/command/1", "{\"do\":\"pause\"}").header("cookie", &cookie).send().await.unwrap();
         assert_eq!((refused.status().as_u16(), refused.text().await.unwrap().as_str()), (409, "not now"));
@@ -1291,6 +1409,7 @@ mod tests {
             all.insert(1, person);
         });
         let mut stream = p.get("/api/state/1").header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(stream.headers()["x-accel-buffering"], "no");
         let people = stream.chunk().await.unwrap().unwrap();
         let people = std::str::from_utf8(&people).unwrap();
         assert!(people.starts_with("event: people\ndata: [{") && people.contains("someone"), "{people}");

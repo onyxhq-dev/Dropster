@@ -288,7 +288,7 @@ function toast(text) {
 async function ask(address, body, type = 'application/json') {
   let answer;
   try {
-    answer = await fetch(address, { method: 'POST', headers: { 'content-type': type }, body });
+    answer = await fetch(address, { method: 'POST', headers: { 'content-type': type, 'x-dropster': '1' }, body });
   } catch {
     throw new Error('No connection to Dropster');
   }
@@ -1227,13 +1227,13 @@ function passwordPart() {
     location.reload();
   }, 'act low');
   return h('div', { class: 'block lock' }, h('h2', {}, t('Password')),
-    h('p', { class: 'dim' }, guarded === 'none' ? t('Everybody in your home network can open this page.')
+    h('p', { class: 'dim' }, guarded === 'none' ? t('Everybody who can reach this page can use it. Add a password before it can be reached from the internet.')
       : guarded === 'page' ? t('This page only opens with the password. This browser stays signed in for 30 days.')
         : t('The password comes from PASSWORD in the settings of the container. This browser stays signed in for 30 days.')),
     asking ? h('form', { class: 'secret', onsubmit: send },
       asking !== 'add' && field('old', t('Current password'), 'current-password'),
       asking !== 'remove' && [field('fresh', t('New password'), 'new-password'), field('again', t('Repeat the new password'), 'new-password')],
-      h('p', { class: 'dim' }, asking === 'remove' ? t('Everybody in your home network can then open this page. With a domain of your own it no longer opens. The address of the widget changes.') : t('At least 8 characters. Every other browser then has to enter it, and the address of the widget changes.')),
+      h('p', { class: 'dim' }, asking === 'remove' ? t('Everybody who can reach this page can then use it. The address of the widget changes.') : t('At least 8 characters. Every other browser then has to enter it, and the address of the widget changes.')),
       bad, h('div', { class: 'acts' }, save, button(t('Cancel'), () => show(null), 'act low')))
       : h('div', { class: 'acts' }, guarded === 'none' ? choice(t('Add a password'), 'add')
         : [guarded === 'page' && [choice(t('Change password'), 'change'), choice(t('Remove password'), 'remove')], lock]));
@@ -1429,8 +1429,8 @@ function gate({ closed, refused }) {
     return;
   }
   if (refused) {
-    $('gate').replaceChildren(brand, h('h1', {}, t('Open Dropster with the IP address')),
-      h('p', {}, t('Without a password it only opens inside your home network, for example with http://192.168.1.10:8477. Open it like that and add a password under Settings, General. After that, this address works too.')));
+    $('gate').replaceChildren(brand, h('h1', {}, t('Add a password first')),
+      h('p', {}, t('Without a password this address does not open, because strangers or other websites could use it. Open Dropster inside your home network and add a password under Settings, General. After that, this address works too. Behind a reverse proxy, with no port in the address, it also opens without a password.')));
     return;
   }
   const input = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', 'aria-label': t('Password'), placeholder: t('Password'), required: true });
@@ -1439,7 +1439,7 @@ function gate({ closed, refused }) {
     e.preventDefault();
     try {
       const body = JSON.stringify({ password: input.value });
-      const answer = await fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const answer = await fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dropster': '1' }, body });
       if (answer.ok) return start();
       bad.textContent = said(await answer.text());
       input.select();
