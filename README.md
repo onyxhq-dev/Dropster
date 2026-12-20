@@ -46,7 +46,7 @@ Then on the Docker page: Add Container, choose the template `dropster`, Apply. C
 docker run -d --name dropster --restart unless-stopped -p 0.0.0.0:8477:8080 -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
 ```
 
-The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. Add `-e DATA_KEY=a-long-random-text` to encrypt the saved data, see below.
+The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. To encrypt the saved data, see below.
 
 ## Password
 
@@ -70,11 +70,13 @@ They are built by GitHub from this repository, after all tests have passed, for 
 
 ## Encrypt the data
 
-Set `DATA_KEY` and the login, the games, the settings, the activity and the statistics of every account are saved encrypted. Without the same key nobody can read them. On Unraid it is the field Data key, elsewhere `-e DATA_KEY=...`. A good key comes from:
+Set `DATA_KEY` and the login, the games, the settings, the activity and the statistics of every account are saved encrypted. Without the same key nobody can read them. On Unraid it is the field Data key, elsewhere `-e DATA_KEY=...`. Make the key in a Linux terminal, the one of Unraid works too:
 
 ```sh
 openssl rand -base64 32
 ```
+
+Copy the whole line, also the `=` at the end, and keep it in your password manager.
 
 - It protects a copy or a backup of the data folder alone. It does not protect against somebody who can read the Docker settings of the server, because the key is in there.
 - The key is never shown and cannot be read back. Keep a copy somewhere else than the data folder. If it is lost, stop Dropster, empty the data folder, start, sign in again and choose your games again.
@@ -89,7 +91,7 @@ openssl rand -base64 32
 - Files that are there already are encrypted at the first start with the key. What was on the disk before may still be found there with special tools until it is overwritten.
 - The lists of campaigns stay readable. They are the same for everybody.
 - Do not start an older Dropster that does not know `DATA_KEY` on encrypted data. It puts the files aside as `.broken` and starts empty. If it happened, stop it, and for every file that ends in `.broken` delete the file of the same name without that ending, then take the ending off.
-- The key needs at least 16 characters, spaces at its ends do not count. Starting takes a moment longer with it.
+- A new key has to look like one from `openssl`: at least 43 characters, only letters, digits and `+ / = - _`. Data that was encrypted with another text before still opens with that text. Spaces at the ends do not count. Starting takes a moment longer with a key.
 
 </details>
 

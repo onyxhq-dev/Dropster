@@ -18,9 +18,9 @@ pub const SALT: usize = 16;
 const HEAD: usize = MARK.len() + 1 + SALT;
 const NONCE: usize = 12;
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
-const SHORTEST: usize = 16;
 const NO_KEY: &str = "DATA_KEY is not set, but the saved data is encrypted";
 const WRONG_KEY: &str = "DATA_KEY does not fit the saved data";
+const NOT_A_KEY: &str = "DATA_KEY is not a real key, make one with: openssl rand -base64 32";
 
 pub struct Vault {
     pub root: PathBuf,
@@ -72,22 +72,25 @@ impl Vault {
         let more = fs::read_dir(self.root.join(ACCOUNTS)).into_iter().flatten().flatten().map(|folder| folder.path());
         let folders: Vec<PathBuf> = std::iter::once(self.root.clone()).chain(more).collect();
         let files: Vec<PathBuf> = folders.iter().flat_map(|folder| PRIVATE.map(|name| folder.join(name))).collect();
-        let (mut sealed, mut plain) = (vec![], vec![]);
+        let (mut sealed, mut plain, mut aside) = (vec![], vec![], false);
         for (path, kept) in files.iter().flat_map(|path| [(path.clone(), true), (beside(path, ".broken"), false)]) {
             if path.is_file() {
                 let body = fs::read(&path)?;
                 match (body.starts_with(MARK), kept) {
                     (true, true) => sealed.push((path, body)),
                     (false, _) => plain.push((path, body)),
-                    (true, false) => {}
+                    (true, false) => aside = true,
                 }
             }
         }
         let Some(key) = key else {
             return if sealed.is_empty() { Ok(()) } else { Err(Error::User(NO_KEY.into())) };
         };
-        if key.chars().count() < SHORTEST {
-            return Err(Error::User(format!("DATA_KEY is too short, use at least {SHORTEST} characters")));
+        if sealed.is_empty()
+            && !aside
+            && !(key.len() >= 43 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(&b)))
+        {
+            return Err(Error::User(NOT_A_KEY.into()));
         }
         let mut head = [0; HEAD];
         let heads: Vec<&[u8]> =
@@ -192,8 +195,23 @@ pub(crate) mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
 
-    pub(crate) const KEY: &str = "a long key for the tests";
-    const OTHER: &str = "another key for the tests";
+    pub(crate) const KEY: &str = "2VZFEjwukaUUFOfReX2VWKJ/AG14ZMf6qZeGncgdYXg=";
+    const OTHER: &str = "e21df8190b75608b67a5dac0561a591f4a5d1dd82bad62eb6d745d911313675d";
+    const LONGER: &str = "LoREL5RrMtEv7uA2cidWjotKX2QvM/hFwa11NLUvVJDOJuyS9QI9qPEOCQ1nDAvk";
+    const WEAK: [&str; 4] = [
+        "short key",
+        "a long text with spaces that is no key from openssl",
+        "0123456789abcdef0123456789abcdef0123456789",
+        "0123456789abcdef0123456789abcdef0123456789!!",
+    ];
+
+    fn sealed_with(dir: &Path, text: &str) -> Vault {
+        let mut head = [7; HEAD];
+        head[..MARK.len()].copy_from_slice(MARK);
+        head[MARK.len()] = VERSION;
+        let key = RandomizedNonceKey::new(&AES_256_GCM, &stretch(&head[MARK.len() + 1..], text.as_bytes())).unwrap();
+        Vault { root: dir.to_owned(), closed: None, taken: vec![], key: Some((key, head)) }
+    }
 
     pub(crate) fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
         let mut found = vec![];
@@ -240,7 +258,7 @@ pub(crate) mod tests {
         assert_eq!(saved.len(), 1);
         assert!(saved[0].1.starts_with(MARK) && !holds(&saved[0].1, "the login") && saved[0].1 != first);
         assert_eq!(Vault::open(&dir, Some(KEY)).read(&file).unwrap().unwrap(), b"the login");
-        for (key, text) in [(None, "not set"), (Some(OTHER), "does not fit"), (Some("short key"), "too short")] {
+        for (key, text) in [(None, "not set"), (Some(OTHER), "does not fit"), (Some("short key"), "does not fit")] {
             let vault = Vault::open(&dir, key);
             let closed = vault.closed.clone().unwrap_or_default();
             assert!(closed.contains(text) && !closed.contains(key.unwrap_or(KEY)), "{closed}");
@@ -253,15 +271,68 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_short_key_is_refused_and_nothing_is_changed() {
-        let dir = temp_dir();
-        fs::write(dir.join("account.json"), b"SECRET login").unwrap();
-        let vault = Vault::open(&dir, Some("fifteen letters"));
-        assert!(vault.closed.as_deref().unwrap_or_default().contains("at least 16"));
-        assert!(vault.read(&dir.join("account.json")).is_err());
-        assert_eq!(files(&dir).len(), 1);
-        assert_eq!(fs::read(dir.join("account.json")).unwrap(), b"SECRET login");
-        assert!(Vault::open(&dir, Some("sixteen letters!")).closed.is_none());
+    fn a_key_from_openssl_is_taken() {
+        for key in [KEY, OTHER, LONGER, &KEY[..43]] {
+            let dir = temp_dir();
+            fs::write(dir.join("account.json"), b"SECRET login").unwrap();
+            let vault = Vault::open(&dir, Some(key));
+            assert!(vault.closed.is_none() && vault.encrypted(), "{key}");
+            assert!(!holds(&fs::read(dir.join("account.json")).unwrap(), "SECRET"));
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_key_is_refused_and_nothing_is_changed() {
+        for key in WEAK {
+            let empty = temp_dir();
+            let vault = Vault::open(&empty, Some(key));
+            assert_eq!(vault.closed.as_deref(), Some(NOT_A_KEY));
+            assert!(!vault.encrypted() && vault.write(&empty.join("settings.json"), b"{}").is_err());
+            assert!(files(&empty).is_empty());
+            let dir = temp_dir();
+            fs::write(dir.join("account.json"), b"SECRET login").unwrap();
+            fs::write(dir.join("settings.json.broken"), b"SECRET games").unwrap();
+            fs::write(dir.join("stats.json.tmp"), b"SECRET half").unwrap();
+            let saved = files(&dir);
+            let vault = Vault::open(&dir, Some(key));
+            assert_eq!(
+                vault.closed.as_deref(),
+                Some("DATA_KEY is not a real key, make one with: openssl rand -base64 32")
+            );
+            assert!(vault.read(&dir.join("account.json")).is_err() && vault.taken.is_empty());
+            assert_eq!(files(&dir), saved);
+        }
+    }
+
+    #[test]
+    fn data_that_was_encrypted_with_any_text_still_opens_with_it() {
+        for key in WEAK {
+            let dir = temp_dir();
+            let (account, settings) = (dir.join("account.json"), dir.join("settings.json"));
+            sealed_with(&dir, key).write(&account, b"the login").unwrap();
+            fs::write(&settings, b"SECRET games").unwrap();
+            let saved = files(&dir);
+            for wrong in [KEY, "short one", "another text with spaces that is no key from openssl"] {
+                let closed = Vault::open(&dir, Some(wrong)).closed.clone().unwrap_or_default();
+                assert!(closed == WRONG_KEY && !closed.contains(wrong), "{closed}");
+                assert_eq!(files(&dir), saved);
+            }
+            let aside = dir.join("account.json.broken");
+            fs::rename(&account, &aside).unwrap();
+            let vault = Vault::open(&dir, Some(key));
+            assert!(vault.closed.is_none() && vault.encrypted(), "{:?}", vault.closed);
+            assert_eq!(vault.read(&settings).unwrap().unwrap(), b"SECRET games");
+            for name in ["settings.json", "session.key"] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+            fs::write(&settings, b"SECRET games").unwrap();
+            fs::rename(&aside, &account).unwrap();
+            let vault = Vault::open(&dir, Some(key));
+            assert!(vault.closed.is_none() && vault.encrypted(), "{:?}", vault.closed);
+            assert_eq!(vault.read(&account).unwrap().unwrap(), b"the login");
+            assert_eq!(vault.read(&settings).unwrap().unwrap(), b"SECRET games");
+            assert!(!holds(&fs::read(&settings).unwrap(), "SECRET"));
+        }
     }
 
     #[test]
@@ -385,7 +456,7 @@ pub(crate) mod tests {
         assert_eq!(Vault::open(&dir, Some("  ")).closed.as_deref(), Some(NO_KEY));
         let empty = Vault::open(&temp_dir(), Some(" "));
         assert!(empty.closed.is_none() && !empty.encrypted());
-        assert!(Vault::open(&temp_dir(), Some("fifteen letters ")).closed.is_some());
+        assert_eq!(Vault::open(&temp_dir(), Some(&format!("{}  ", &KEY[..42]))).closed.as_deref(), Some(NOT_A_KEY));
     }
 
     #[test]

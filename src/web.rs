@@ -695,7 +695,7 @@ mod tests {
         let said = [
             Vault::open(&dir, None).closed.clone().unwrap(),
             Vault::open(&dir, Some("another key for it")).closed.clone().unwrap(),
-            "DATA_KEY is too short, use at least {} characters".into(),
+            Vault::open(&temp_dir(), Some("no real key")).closed.clone().unwrap(),
             "{} in the data folder is damaged".into(),
         ];
         for name in LANGUAGES {

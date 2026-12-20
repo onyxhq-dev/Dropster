@@ -1194,7 +1194,7 @@ function generalPart() {
       h('div', { class: 'ask' }, h('input', { type: 'text', readonly: true, value: widget, 'aria-label': t('Address of the widget'), onfocus: e => e.currentTarget.select() }), button(t('Copy'), () => copy(widget), 'act low', 'widget'))),
     passwordPart(),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
-      h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, set DATA_KEY to a long random text in the settings of the container.')),
+      h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, make a key in the terminal with openssl rand -base64 32 and put it into DATA_KEY in the settings of the container.')),
       h('p', { class: 'dim' }, t('Dropster {} is free software under the AGPL 3.0 license, without any warranty.', S.version)),
       h('div', { class: 'acts' }, link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
   ];
@@ -1352,8 +1352,8 @@ function gate({ closed, refused }) {
   $('gate').hidden = false;
   const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Dropster'));
   if (closed) {
-    $('gate').replaceChildren(brand, h('h1', {}, t('The saved data cannot be opened')), h('p', {}, said(closed)),
-      h('p', {}, closed.startsWith('DATA_KEY') ? t('Correct DATA_KEY in the settings of the container and start Dropster again. If the key is lost, empty the data folder and sign in again. Nothing is mined until then, and nothing saved is changed or deleted.') : t('Make sure the data folder can be written and has free space. Put a damaged file back from a backup or delete it, what was in it is then gone. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.')));
+    $('gate').replaceChildren(brand, h('h1', {}, closed.includes('openssl') ? t('Dropster needs a real key') : t('The saved data cannot be opened')), h('p', {}, said(closed)),
+      h('p', {}, closed.includes('openssl') ? t('Put a key like that into DATA_KEY in the settings of the container, or leave DATA_KEY empty to save without encryption. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.') : closed.startsWith('DATA_KEY') ? t('Correct DATA_KEY in the settings of the container and start Dropster again. If the key is lost, empty the data folder and sign in again. Nothing is mined until then, and nothing saved is changed or deleted.') : t('Make sure the data folder can be written and has free space. Put a damaged file back from a backup or delete it, what was in it is then gone. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.')));
     return;
   }
   if (refused) {
