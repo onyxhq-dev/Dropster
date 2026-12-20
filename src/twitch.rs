@@ -9,11 +9,12 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tokio::time::sleep;
 
-use crate::account::{Account, identity, write_file};
+use crate::account::{Account, identity};
 use crate::campaign::{Campaign, Channel, Inventory, now, parse_inventory, parse_list, picture, seconds};
 use crate::error::{Error, Result};
 use crate::event::parse_events;
 use crate::http::{Answer, Http};
+use crate::vault::write_file;
 
 struct Op(&'static str, &'static str);
 

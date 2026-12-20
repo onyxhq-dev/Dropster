@@ -12,5 +12,6 @@ pub mod miner;
 pub mod progress;
 pub mod store;
 pub mod twitch;
+pub mod vault;
 pub mod watch;
 pub mod web;

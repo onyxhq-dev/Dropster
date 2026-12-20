@@ -1,6 +1,5 @@
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::hmac;
@@ -16,12 +15,12 @@ use futures_util::stream::unfold;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::account::write_file;
 use crate::campaign::now;
 use crate::crew::Crew;
 use crate::error::Result;
 use crate::import::token_from_cookies;
 use crate::miner::Command;
+use crate::vault::Vault;
 
 const COOKIE: &str = "dropster";
 const WIDGET: &str = "widget";
@@ -75,13 +74,13 @@ enum Opened {
 }
 
 impl Door {
-    fn new(dir: &Path, password: &str) -> Result<Door> {
-        let path = dir.join(KEY);
-        let mut secret = std::fs::read(&path).unwrap_or_default();
+    fn new(vault: &Vault, password: &str) -> Result<Door> {
+        let path = vault.root.join(KEY);
+        let mut secret = vault.read(&path)?.unwrap_or_default();
         if secret.len() != 32 {
             secret = vec![0; 32];
             getrandom::fill(&mut secret).expect("the system has random numbers");
-            write_file(&path, &secret)?;
+            vault.write(&path, &secret)?;
         }
         secret.extend_from_slice(password.as_bytes());
         let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
@@ -146,8 +145,10 @@ impl App {
 
 type Shared = State<Arc<App>>;
 
-pub fn router(web: Web, dir: &Path) -> Result<Router> {
-    let door = web.password.as_deref().filter(|p| !p.is_empty()).map(|p| Door::new(dir, p)).transpose()?;
+pub fn router(web: Web) -> Result<Router> {
+    let vault = &web.crew.vault;
+    let password = web.password.as_deref().filter(|p| !p.is_empty() && vault.closed.is_none());
+    let door = password.map(|p| Door::new(vault, p)).transpose()?;
     let mut hasher = DefaultHasher::new();
     (FILES, VERSION).hash(&mut hasher);
     let app = Arc::new(App { door, web, build: format!("{:x}", hasher.finish()) });
@@ -202,10 +203,11 @@ async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) ->
 }
 
 async fn hello(State(app): Shared, headers: HeaderMap) -> Json<Value> {
-    let signed_in = app.signed_in(&headers);
+    let (signed_in, vault) = (app.signed_in(&headers), &app.web.crew.vault);
     Json(json!({
         "password_set": app.door.is_some(), "signed_in": signed_in, "now": now(), "version": VERSION, "build": app.build,
         "widget": app.door.as_ref().filter(|_| signed_in).map(|door| door.sign(WIDGET)),
+        "closed": vault.closed, "encrypted": signed_in.then(|| vault.encrypted()),
     }))
 }
 
@@ -332,7 +334,9 @@ mod tests {
     use crate::crew::{Person, Seat};
     use crate::http::Http;
     use crate::miner::Request;
+    use crate::vault::tests::{KEY, files};
     use reqwest::{Client, RequestBuilder, Response};
+    use std::path::Path;
     use std::sync::atomic::{AtomicI64, Ordering};
     use tokio::net::TcpListener;
     use tokio::sync::{mpsc, watch};
@@ -360,13 +364,17 @@ mod tests {
     }
 
     async fn page(dir: &Path, password: Option<&str>) -> Page {
-        let (crew, first) = (Crew::new(Http::new(), dir), seat(""));
+        page_with(Vault::open(dir, None), password).await
+    }
+
+    async fn page_with(vault: Arc<Vault>, password: Option<&str>) -> Page {
+        let (crew, first) = (Crew::new(Http::new(), vault), seat(""));
         let (state, beat) = (first.state.clone(), first.beat.clone());
         crew.put(1, first);
         let web = Web { password: password.map(Into::into), crew: crew.clone() };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
-        let router = router(web, dir).unwrap();
+        let router = router(web).unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await });
         Page { at, client: Client::new(), crew, state, beat }
     }
@@ -479,6 +487,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_is_said_about_the_key_is_there_in_every_language() {
+        let dir = temp_dir();
+        Vault::open(&dir, Some(KEY)).write(&dir.join("settings.json"), b"{}").unwrap();
+        let said = [
+            Vault::open(&dir, None).closed.clone().unwrap(),
+            Vault::open(&dir, Some("another key for it")).closed.clone().unwrap(),
+            "DATA_KEY is too short, use at least {} characters".into(),
+            "{} in the data folder is damaged".into(),
+        ];
+        for name in LANGUAGES {
+            let words = language(name);
+            let missing: Vec<_> = said.iter().filter(|t| !words["said"][t.as_str()].is_string()).collect();
+            assert!(missing.is_empty(), "{name}: {missing:?}");
+        }
+    }
+
     #[tokio::test]
     async fn every_page_has_its_own_address() {
         let page = page(&temp_dir(), Some("right")).await;
@@ -553,6 +578,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn data_that_cannot_be_opened_closes_the_page_and_is_kept() {
+        let dir = temp_dir();
+        let cookie = page_with(Vault::open(&dir, Some(KEY)), Some("one")).await.cookie("one").await;
+        let saved = files(&dir);
+        assert!(saved.len() == 1 && saved[0].1.len() > 32 && saved[0].1.starts_with(b"DROPSTER"));
+        let hello = |p: Page, cookie: String| async move {
+            let text = p.get("/api/hello").header("cookie", cookie).send().await.unwrap().text().await.unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let p = page(&dir, Some("one")).await;
+        assert_eq!(p.open("one").await.status(), 403);
+        assert!(!p.signed_in(&cookie).await);
+        p.beat.store(now() - 601, Ordering::Relaxed);
+        assert_eq!(p.get("/health").send().await.unwrap().status(), 200);
+        let hello_closed = hello(p, cookie.clone()).await;
+        assert!(hello_closed["closed"].as_str().unwrap().contains("DATA_KEY is not set"), "{hello_closed}");
+        assert!(hello_closed["signed_in"] == false && hello_closed["encrypted"].is_null());
+        assert_eq!(files(&dir), saved);
+        let p = page_with(Vault::open(&dir, Some(KEY)), Some("one")).await;
+        assert!(p.signed_in(&cookie).await);
+        let nobody = hello(page_with(Vault::open(&dir, Some(KEY)), Some("one")).await, String::new()).await;
+        assert!(nobody["closed"].is_null() && nobody["encrypted"].is_null());
+        let hello_open = hello(p, cookie).await;
+        assert!(hello_open["closed"].is_null() && hello_open["encrypted"] == true, "{hello_open}");
+        let plain = page(&temp_dir(), Some("one")).await;
+        let cookie = plain.cookie("one").await;
+        assert!(hello(plain, cookie).await["encrypted"] == false);
+    }
+
+    #[tokio::test]
     async fn the_cookie_survives_a_restart_but_not_a_new_password() {
         let dir = temp_dir();
         let cookie = page(&dir, Some("one")).await.cookie("one").await;
@@ -571,14 +626,14 @@ mod tests {
         for bad in [head.to_owned(), format!("{head}."), format!("{head}.00"), later, "dropster=".into()] {
             assert!(!p.signed_in(&bad).await, "{bad}");
         }
-        let door = Door::new(&temp_dir(), "one").unwrap();
+        let door = Door::new(&Vault::open(&temp_dir(), None), "one").unwrap();
         let cookie = door.cookie(1000);
         assert!(door.knows(&cookie, 1000 + DAYS * 86400 - 1) && !door.knows(&cookie, 1000 + DAYS * 86400));
     }
 
     #[test]
     fn wrong_passwords_are_slowed_down() {
-        let door = Door::new(&temp_dir(), "right").unwrap();
+        let door = Door::new(&Vault::open(&temp_dir(), None), "right").unwrap();
         for _ in 0..4 {
             assert!(matches!(door.open("wrong", 100), Opened::Wrong));
         }

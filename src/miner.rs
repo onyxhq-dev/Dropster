@@ -227,12 +227,12 @@ pub struct Miner {
 impl Miner {
     pub fn new(crew: Arc<Crew>, id: u32, state: watch::Sender<String>) -> Result<Miner> {
         let (dir, http, mut turn) = (crew.folder(id), crew.http.clone(), 0);
-        let mut store = Store::open(&dir)?;
+        let mut store = Store::open(&crew.vault, &dir)?;
         if id != FIRST {
             store.tag = format!("Account {id}: ");
         }
         let public = crew.list.try_lock().ok().and_then(|list| list.news(&mut turn)).unwrap_or_default();
-        let twitch = account::load(&dir).map(|a| Arc::new(Twitch::new(http.clone(), a)));
+        let twitch = account::load(&crew.vault, &dir)?.map(|a| Arc::new(Twitch::new(http.clone(), a)));
         if let Some(twitch) = &twitch {
             store.settings.login = Some(twitch.account.login.clone());
             store.save()?;
@@ -588,7 +588,7 @@ impl Miner {
         self.store.settings.login = Some(account.login.clone());
         self.store.save()?;
         self.leave_account();
-        account.save(&self.dir)?;
+        account.save(&self.crew.vault, &self.dir)?;
         self.store.note(now, Kind::Info, "Signed in to Twitch");
         self.twitch = Some(Arc::new(Twitch::new(self.http.clone(), account)));
         (self.code, self.offer, self.signed_out, self.checked) = (None, None, None, now);
@@ -1823,6 +1823,7 @@ mod tests {
     use crate::account::tests::temp_dir;
     use crate::account::{Account, TV};
     use crate::fake::{Shared, TOKEN, World, serve};
+    use crate::vault::Vault;
     use serde_json::Value;
     use std::sync::Mutex;
 
@@ -1848,7 +1849,7 @@ mod tests {
                 login: "someone".into(),
                 device_id: "DEVICE".into(),
             };
-            account.save(&dir).unwrap();
+            account.save(&Vault::open(&dir, None), &dir).unwrap();
             Test::open(world, games, dir).await
         }
 
@@ -1856,7 +1857,7 @@ mod tests {
             let world = Arc::new(Mutex::new(world));
             let http = Http::fake(serve(&world).await);
             let (state, page) = watch::channel(String::new());
-            let mut miner = Miner::new(Crew::new(http, &dir), FIRST, state).unwrap();
+            let mut miner = Miner::new(Crew::new(http, Vault::open(&dir, None)), FIRST, state).unwrap();
             miner.store.settings.games = games.iter().map(|g| g.to_string()).collect();
             miner.store.settings.mode = Mode::PriorityList;
             Test { world, miner, now: START, page, dir }
@@ -2277,7 +2278,7 @@ mod tests {
         assert_eq!((&rust[1], &tarkov[1]), (&json!(2), &json!(1)));
         let minutes = |v: &Value| v[0].as_i64().unwrap() / 60;
         assert!((28..34).contains(&minutes(rust)) && (13..18).contains(&minutes(tarkov)), "{stats}");
-        let again = Store::open(&t.dir).unwrap();
+        let again = Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap();
         assert!(!again.stats.days.is_empty());
     }
 
@@ -2886,7 +2887,7 @@ mod tests {
         let s = t.state();
         assert!(s["account"].is_null() && s["current"].is_null() && s["signed_out"].is_string());
         assert_eq!(s["games"][0], "Rust");
-        assert!(crate::account::load(&t.dir).is_none());
+        assert!(crate::account::load(&Vault::open(&t.dir, None), &t.dir).unwrap().is_none());
         let asked = t.world(|w| w.asked("gql"));
         t.run(HOUR).await;
         assert_eq!(t.world(|w| w.asked("gql")), asked);
@@ -3382,7 +3383,7 @@ mod tests {
         t.say(Command::Token { token: TOKEN.into() }).await.unwrap();
         t.run(MINUTE).await;
         assert!(t.state()["account"].is_null() && t.state()["offer"] == "someone");
-        assert!(crate::account::load(&t.dir).is_none());
+        assert!(crate::account::load(&Vault::open(&t.dir, None), &t.dir).unwrap().is_none());
         t.say(Command::TakeOver).await.unwrap();
         t.run(MINUTE).await;
         assert!(t.state()["offer"].is_null() && t.state()["account"]["login"] == "someone");
@@ -3439,7 +3440,7 @@ mod tests {
         t.say(Command::Mode { mode: Mode::PriorityList }).await.unwrap();
         t.run(MINUTE).await;
         assert_eq!((t.watching().as_str(), t.state()["queue"].as_array().unwrap().len()), ("rust_one", 0));
-        assert_eq!(Store::open(&t.dir).unwrap().settings.mode, Mode::PriorityList);
+        assert_eq!(Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap().settings.mode, Mode::PriorityList);
         t.say(Command::Mine { campaign: "soon".into() }).await.unwrap();
         t.say(Command::Mode { mode: Mode::LowAvailability }).await.unwrap();
         t.run(MINUTE).await;
@@ -3721,7 +3722,7 @@ mod tests {
         assert_eq!(held[0]["until"], START + 72 * HOUR);
         assert!(held[0]["image"].as_str().unwrap().starts_with("https://"));
         assert_eq!((t.noted("Claimed"), t.world(|w| w.asked("ClaimDropRewards"))), (0, 0));
-        assert!(Store::open(&t.dir).unwrap().settings.claimed.is_empty());
+        assert!(Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap().settings.claimed.is_empty());
         t.run(25 * MINUTE).await;
         assert!(t.world(|w| w.asked("gql Inventory")) <= 3);
         t.world(|w| w.campaigns[1].linked = true);

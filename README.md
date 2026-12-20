@@ -49,7 +49,32 @@ docker build -t dropster .
 docker run -d --name dropster --restart unless-stopped -p 8477:8080 -e PASSWORD=choose-one -v dropster:/data dropster
 ```
 
-The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network.
+The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. Add `-e DATA_KEY=a-long-random-text` to encrypt the saved data, see below.
+
+## Encrypt the data
+
+Set `DATA_KEY` and the login, the games, the settings, the activity and the statistics of every account are saved encrypted. Without the same key nobody can read them. On Unraid it is the field Data key, elsewhere `-e DATA_KEY=...`. A good key comes from:
+
+```sh
+openssl rand -base64 32
+```
+
+- It protects a copy or a backup of the data folder alone. It does not protect against somebody who can read the Docker settings of the server, because the key is in there.
+- The key is never shown and cannot be read back. Keep a copy somewhere else than the data folder. If it is lost, stop Dropster, empty the data folder, start, sign in again and choose your games again.
+- With a missing or wrong key Dropster mines nothing, changes nothing and says so on the page. With the right key everything goes on. The same happens with a damaged file: the page names it, put it back from a backup or delete it.
+- To change the key or to stop encrypting: under Settings, General save a copy for every account, stop Dropster, empty the data folder, set the new key or remove it, start, sign in again and restore the copies.
+
+<details><summary>More about the key</summary>
+
+- A disk or a backup that also holds the Docker settings holds the key too. On most servers that is the same disk, on Unraid it is `docker.img` and the flash drive. So a lost disk is only protected when the data folder is on another disk than Docker.
+- It keeps others from reading the data, not from changing or replacing files in the data folder. A readable file that is put there is taken over at the next start, and the log names it.
+- The container log still shows the activity lines in readable form.
+- Files that are there already are encrypted at the first start with the key. What was on the disk before may still be found there with special tools until it is overwritten.
+- The lists of campaigns stay readable. They are the same for everybody.
+- Do not start an older Dropster that does not know `DATA_KEY` on encrypted data. It puts the files aside as `.broken` and starts empty. If it happened, stop it, and for every file that ends in `.broken` delete the file of the same name without that ending, then take the ending off.
+- The key needs at least 16 characters, spaces at its ends do not count. Starting takes a moment longer with it.
+
+</details>
 
 ## Move from TwitchDropsMiner
 
@@ -114,7 +139,7 @@ Replace the folder with the new version and run `docker build -t dropster .` aga
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
 - While you watch Twitch yourself, pause it under Settings, Mining.
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
-- Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it. More accounts are in `accounts`, one folder each.
+- Login, games and activity are in the data folder. `account.json` in there is your Twitch login, do not share it, or set `DATA_KEY` to encrypt it. More accounts are in `accounts`, one folder each.
 - Without Docker: `cargo run --release` with `PASSWORD` set. `PORT` and `DATA_DIR` can be set too.
 
 ## Thanks

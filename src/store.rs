@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -8,9 +9,9 @@ use jiff::tz::TimeZone;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::account::write_file;
 use crate::error::Result;
 use crate::letter::Letters;
+use crate::vault::Vault;
 
 const SETTINGS: &str = "settings.json";
 const ACTIVITY: &str = "activity.json";
@@ -146,6 +147,7 @@ pub struct Event {
 }
 
 pub struct Store {
+    vault: Arc<Vault>,
     dir: PathBuf,
     pub tag: String,
     pub settings: Settings,
@@ -154,20 +156,21 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> Result<Store> {
+    pub fn open(vault: &Arc<Vault>, dir: &Path) -> Result<Store> {
         let store = Store {
+            vault: vault.clone(),
             dir: dir.to_owned(),
             tag: String::new(),
-            settings: read(dir, SETTINGS)?,
-            activity: read(dir, ACTIVITY)?,
-            stats: read(dir, STATS)?,
+            settings: read(vault, dir, SETTINGS)?,
+            activity: read(vault, dir, ACTIVITY)?,
+            stats: read(vault, dir, STATS)?,
         };
         store.save()?;
         Ok(store)
     }
 
     pub fn save(&self) -> Result<()> {
-        write_file(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
+        self.vault.write(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
     }
 
     fn day(&mut self, now: i64) -> &mut Day {
@@ -193,7 +196,7 @@ impl Store {
 
     pub fn save_stats(&self) {
         let body = serde_json::to_vec(&self.stats).expect("plain texts");
-        if let Err(e) = write_file(&self.dir.join(STATS), &body) {
+        if let Err(e) = self.vault.write(&self.dir.join(STATS), &body) {
             println!("{e}");
         }
     }
@@ -228,17 +231,16 @@ impl Store {
             keep
         });
         let body = serde_json::to_vec(&self.activity).expect("plain texts");
-        if let Err(e) = write_file(&self.dir.join(ACTIVITY), &body) {
+        if let Err(e) = self.vault.write(&self.dir.join(ACTIVITY), &body) {
             println!("{e}");
         }
     }
 }
 
-fn read<T: Default + DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
+fn read<T: Default + DeserializeOwned>(vault: &Vault, dir: &Path, name: &str) -> Result<T> {
     let path = dir.join(name);
-    let body = match fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
-        body => body?,
+    let Some(body) = vault.read(&path)? else {
+        return Ok(T::default());
     };
     if let Ok(read) = serde_json::from_slice(&body) {
         return Ok(read);
@@ -251,11 +253,16 @@ fn read<T: Default + DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
 mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
+    use crate::vault::tests::{KEY, files, holds};
+
+    fn open(dir: &Path) -> Result<Store> {
+        Store::open(&Vault::open(dir, None), dir)
+    }
 
     #[test]
     fn settings_survive_a_restart() {
         let dir = temp_dir();
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = open(&dir).unwrap();
         store.settings.games = vec!["Rust".into(), "Pokémon".into()];
         assert_eq!(store.settings.mode, Mode::EndingSoonest);
         store.settings.mode = Mode::PriorityList;
@@ -263,11 +270,30 @@ mod tests {
         store.settings.claimed.insert("drop".into(), 5);
         store.save().unwrap();
         store.note(7, Kind::Claimed, "Got it");
-        let store = Store::open(&dir).unwrap();
+        let store = open(&dir).unwrap();
         assert_eq!(store.settings.games, ["Rust", "Pokémon"]);
         assert_eq!(store.settings.mode, Mode::PriorityList);
         assert!(store.settings.paused && store.settings.claimed["drop"] == 5);
         assert_eq!((store.activity[0].at, store.activity[0].text.as_str()), (7, "Got it"));
+    }
+
+    #[test]
+    fn with_a_key_the_settings_are_only_read_with_it_and_never_put_aside() {
+        let dir = temp_dir();
+        let mut store = Store::open(&Vault::open(&dir, Some(KEY)), &dir).unwrap();
+        store.settings.games = vec!["Rust".into()];
+        store.save().unwrap();
+        store.watched(0, "Rust", 60);
+        store.save_stats();
+        store.note(7, Kind::Info, "Got it");
+        let saved = files(&dir);
+        assert_eq!(saved.len(), 3);
+        assert!(saved.iter().all(|(_, body)| !holds(body, "Rust") && !holds(body, "Got it")));
+        assert!(open(&dir).is_err());
+        assert_eq!(files(&dir), saved);
+        let store = Store::open(&Vault::open(&dir, Some(KEY)), &dir).unwrap();
+        assert_eq!((store.settings.games[0].as_str(), store.activity[0].text.as_str()), ("Rust", "Got it"));
+        assert_eq!(store.stats.days.len(), 1);
     }
 
     #[test]
@@ -295,14 +321,14 @@ mod tests {
     #[test]
     fn statistics_add_up_by_day_and_game_and_forget_the_oldest() {
         let dir = temp_dir();
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = open(&dir).unwrap();
         for day in 0..500 {
             store.watched(day * 86400, "Rust", 20);
             store.watched(day * 86400 + 60, "Rust", 40);
         }
         store.got(499 * 86400, "Rust");
         store.save_stats();
-        let store = Store::open(&dir).unwrap();
+        let store = open(&dir).unwrap();
         assert_eq!(store.stats.days.len(), 400);
         let (date, last) = store.stats.days.last_key_value().unwrap();
         assert_eq!((date.as_str(), last.games["Rust"]), ("1971-05-15", (60, 1)));
@@ -313,16 +339,16 @@ mod tests {
         let dir = temp_dir();
         std::fs::write(dir.join("settings.json"), b"{\"games\":[\"Ru").unwrap();
         std::fs::write(dir.join("activity.json"), b"[").unwrap();
-        let store = Store::open(&dir).unwrap();
+        let store = open(&dir).unwrap();
         assert!(store.settings.games.is_empty() && store.activity.is_empty());
         assert!(dir.join("settings.json.broken").exists());
         std::fs::write(dir.join("settings.json"), b"{\"games\":[\"Rust\"],\"later\":1}").unwrap();
-        assert_eq!(Store::open(&dir).unwrap().settings.games, ["Rust"]);
+        assert_eq!(open(&dir).unwrap().settings.games, ["Rust"]);
     }
 
     #[test]
     fn activity_keeps_the_last_200() {
-        let mut store = Store::open(&temp_dir()).unwrap();
+        let mut store = open(&temp_dir()).unwrap();
         for n in 0..250 {
             store.note(n, Kind::Info, &format!("{n}"));
         }
@@ -332,25 +358,25 @@ mod tests {
     #[test]
     fn claimed_drops_stay_longer_and_keep_their_picture() {
         let dir = temp_dir();
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = open(&dir).unwrap();
         for n in 0..120 {
             store.note_claim(n, "Voucher", "Rust", "https://example.com/x.png");
         }
         for n in 200..500 {
             store.note(n, Kind::Info, &format!("{n}"));
         }
-        let store = Store::open(&dir).unwrap();
+        let store = open(&dir).unwrap();
         let claims: Vec<&Event> = store.activity.iter().filter(|e| e.kind == Kind::Claimed).collect();
         assert_eq!((claims.len(), store.activity.len()), (100, 300));
         assert_eq!((claims[0].at, claims[0].text.as_str()), (119, "Claimed Voucher (Rust)"));
         assert_eq!(claims[99].image, "https://example.com/x.png");
         std::fs::write(dir.join("activity.json"), br#"[{"at":1,"kind":"claimed","text":"Claimed A (B)"}]"#).unwrap();
-        assert_eq!(Store::open(&dir).unwrap().activity[0].image, "");
+        assert_eq!(open(&dir).unwrap().activity[0].image, "");
     }
 
     #[test]
     fn the_same_problem_is_noted_once_an_hour() {
-        let mut store = Store::open(&temp_dir()).unwrap();
+        let mut store = open(&temp_dir()).unwrap();
         store.note(0, Kind::Problem, "Twitch is busy");
         store.note(10, Kind::Info, "Something else");
         store.note(3000, Kind::Problem, "Twitch is busy");
@@ -366,6 +392,6 @@ mod tests {
     fn a_folder_that_cannot_be_written_is_an_error() {
         let file = temp_dir().join("file");
         std::fs::write(&file, b"").unwrap();
-        assert!(Store::open(&file).is_err());
+        assert!(open(&file).is_err());
     }
 }

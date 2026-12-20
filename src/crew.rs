@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -13,9 +13,9 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::miner::{Command, Miner, Reply, Request};
 use crate::twitch::List;
+use crate::vault::{ACCOUNTS, Vault};
 
 pub const FIRST: u32 = 1;
-const FOLDER: &str = "accounts";
 const MOST: usize = 10;
 
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -41,28 +41,29 @@ pub struct Crew {
     pub people: watch::Sender<BTreeMap<u32, Person>>,
     seats: Mutex<BTreeMap<u32, Seat>>,
     adding: Mutex<()>,
-    dir: PathBuf,
+    pub vault: Arc<Vault>,
 }
 
 impl Crew {
-    pub fn new(http: Http, dir: &Path) -> Arc<Crew> {
+    pub fn new(http: Http, vault: Arc<Vault>) -> Arc<Crew> {
         Arc::new(Crew {
             http,
-            list: tokio::sync::Mutex::new(List::load(dir)),
+            list: tokio::sync::Mutex::new(List::load(&vault.root)),
             people: watch::channel(BTreeMap::new()).0,
             seats: Mutex::default(),
             adding: Mutex::default(),
-            dir: dir.to_owned(),
+            vault,
         })
     }
 
     pub fn folder(&self, id: u32) -> PathBuf {
-        if id == FIRST { self.dir.clone() } else { self.dir.join(FOLDER).join(id.to_string()) }
+        let root = &self.vault.root;
+        if id == FIRST { root.clone() } else { root.join(ACCOUNTS).join(id.to_string()) }
     }
 
     pub fn start(self: &Arc<Self>) -> Result<()> {
         self.launch(FIRST)?;
-        let found = fs::read_dir(self.dir.join(FOLDER)).into_iter().flatten().flatten();
+        let found = fs::read_dir(self.vault.root.join(ACCOUNTS)).into_iter().flatten().flatten();
         let mut ids: Vec<u32> = found.filter_map(|f| f.file_name().to_str()?.parse().ok()).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -161,7 +162,9 @@ mod tests {
     use crate::account::tests::temp_dir;
     use crate::account::{Account, TV};
     use crate::fake::{Shared, TOKEN, World, serve};
+    use crate::vault::tests::{KEY, files, holds};
     use serde_json::Value;
+    use std::path::Path;
     use std::time::Duration;
 
     fn account(dir: &Path, user_id: &str, login: &str) {
@@ -172,17 +175,21 @@ mod tests {
             login: login.into(),
             device_id: "DEVICE".into(),
         };
-        account.save(dir).unwrap();
+        account.save(&Vault::open(dir, None), dir).unwrap();
     }
 
     async fn open(dir: &Path) -> (Arc<Crew>, Shared) {
+        let (crew, world) = seated(Vault::open(dir, None)).await;
+        crew.start().unwrap();
+        (crew, world)
+    }
+
+    async fn seated(vault: Arc<Vault>) -> (Arc<Crew>, Shared) {
         let mut world = World::new(now());
         world.campaign("rust", "Rust", 48, &[("r1", 15)]);
         world.channel("rust_one", "Rust");
         let world = Arc::new(Mutex::new(world));
-        let crew = Crew::new(Http::fake(serve(&world).await), dir);
-        crew.start().unwrap();
-        (crew, world)
+        (Crew::new(Http::fake(serve(&world).await), vault), world)
     }
 
     async fn until(crew: &Crew, id: u32, right: impl Fn(&Value) -> bool) -> Value {
@@ -216,6 +223,35 @@ mod tests {
         let people = crew.people.borrow().clone();
         let shown: Vec<_> = people.values().map(|p| (p.login.as_deref().unwrap(), p.text.as_str())).collect();
         assert_eq!(shown, [("one", "Mining Rust"), ("two", "Paused")]);
+    }
+
+    #[tokio::test]
+    async fn with_a_key_old_logins_are_taken_over_and_only_that_key_mines_on() {
+        let dir = temp_dir();
+        account(&dir, "42", "one");
+        account(&dir.join("accounts/2"), "43", "two");
+        for _ in 0..2 {
+            let (crew, _world) = seated(Vault::open(&dir, Some(KEY))).await;
+            crew.start().unwrap();
+            for (id, login) in [(1, "one"), (2, "two")] {
+                let state = until(&crew, id, |s| s["current"]["channel"] == "rust_one").await;
+                assert_eq!(state["account"]["login"], login);
+            }
+            crew.seats().values().for_each(|seat| seat.task.abort());
+            let saved = files(&dir);
+            assert!(saved.len() >= 6, "{}", saved.len());
+            for (name, body) in saved {
+                let public = ["campaigns.", "rewards.", "badges."].iter().any(|list| name.contains(list));
+                assert_eq!(body.starts_with(b"DROPSTER"), !public, "{name}");
+                for private in [TOKEN, "DEVICE", "\"one\"", "\"two\"", "\"42\"", "\"43\""] {
+                    assert!(!holds(&body, private), "{name} {private}");
+                }
+            }
+        }
+        let saved = files(&dir);
+        let (crew, _world) = seated(Vault::open(&dir, None)).await;
+        assert!(crew.start().is_err() && crew.add().is_err() && crew.people.borrow().is_empty());
+        assert_eq!(files(&dir), saved);
     }
 
     #[tokio::test]
@@ -264,7 +300,8 @@ mod tests {
     async fn nobody_waits_while_another_account_asks_for_the_list() {
         let dir = temp_dir();
         account(&dir, "42", "one");
-        let crew = Crew::new(Http::fake(serve(&Arc::new(Mutex::new(World::new(now())))).await), &dir);
+        let crew =
+            Crew::new(Http::fake(serve(&Arc::new(Mutex::new(World::new(now())))).await), Vault::open(&dir, None));
         let asking = crew.list.lock().await;
         soon(async { crew.start().unwrap() }).await;
         soon(crew.tell(1, Command::Pause)).await.unwrap().unwrap();

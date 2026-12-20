@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -7,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::vault::Vault;
 
 pub const TV: &str = "ue6666qo983tsx6so1t0vnawi233wa";
 pub const ANDROID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
@@ -47,31 +47,16 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("DATA_DIR").map_or_else(|| "data".into(), PathBuf::from)
 }
 
-pub fn write_file(path: &Path, body: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".tmp");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&partial)?;
-    file.write_all(body)?;
-    file.sync_all()?;
-    drop(file);
-    Ok(fs::rename(&partial, path)?)
-}
-
-pub fn load(dir: &Path) -> Option<Account> {
+pub fn load(vault: &Vault, dir: &Path) -> Result<Option<Account>> {
     let path = dir.join(FILE);
-    let body = fs::read(&path).ok()?;
+    let Some(body) = vault.read(&path)? else {
+        return Ok(None);
+    };
     let account = serde_json::from_slice(&body).ok();
     if account.is_none() {
         let _ = fs::rename(&path, dir.join(format!("{FILE}.broken")));
     }
-    account
+    Ok(account)
 }
 
 pub fn forget(dir: &Path) -> Result<()> {
@@ -82,8 +67,8 @@ pub fn forget(dir: &Path) -> Result<()> {
 }
 
 impl Account {
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        write_file(&dir.join(FILE), &serde_json::to_vec(self).expect("plain texts"))
+    pub fn save(&self, vault: &Vault, dir: &Path) -> Result<()> {
+        vault.write(&dir.join(FILE), &serde_json::to_vec(self).expect("plain texts"))
     }
 }
 
@@ -196,6 +181,7 @@ pub async fn revoke(http: &Http, account: &Account) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::vault::tests::{KEY, files, holds};
 
     pub(crate) fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dropster-test-{}", new_device_id()));
@@ -216,12 +202,24 @@ pub(crate) mod tests {
     #[test]
     fn a_broken_account_file_means_signed_out_and_is_kept() {
         let dir = temp_dir();
-        assert!(load(&dir).is_none());
+        let vault = Vault::open(&dir, None);
+        assert!(load(&vault, &dir).unwrap().is_none());
         std::fs::write(dir.join("account.json"), b"{\"client_id\":\"ue").unwrap();
-        assert!(load(&dir).is_none());
+        assert!(load(&vault, &dir).unwrap().is_none());
         assert!(dir.join("account.json.broken").exists());
-        sample().save(&dir).unwrap();
-        assert_eq!(load(&dir).unwrap().login, "someone");
+        sample().save(&vault, &dir).unwrap();
+        assert_eq!(load(&vault, &dir).unwrap().unwrap().login, "someone");
+    }
+
+    #[test]
+    fn a_login_that_cannot_be_opened_is_kept_as_it_is() {
+        let dir = temp_dir();
+        sample().save(&Vault::open(&dir, Some(KEY)), &dir).unwrap();
+        let saved = files(&dir);
+        assert!(saved.len() == 1 && !holds(&saved[0].1, "someone"));
+        assert!(load(&Vault::open(&dir, None), &dir).is_err());
+        assert_eq!(files(&dir), saved);
+        assert_eq!(load(&Vault::open(&dir, Some(KEY)), &dir).unwrap().unwrap().login, "someone");
     }
 
     #[test]

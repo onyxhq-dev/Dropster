@@ -4,6 +4,7 @@ use dropster::account::data_dir;
 use dropster::crew::Crew;
 use dropster::error::{Error, Result};
 use dropster::http::Http;
+use dropster::vault::Vault;
 use dropster::web::{Web, router};
 use tokio::net::TcpListener;
 
@@ -27,14 +28,21 @@ async fn main() -> ExitCode {
 async fn run(port: u16) -> Result<()> {
     let dir = data_dir();
     let password = std::env::var("PASSWORD").ok().filter(|p| !p.is_empty());
-    let crew = Crew::new(Http::new(), &dir);
+    let vault = Vault::open(&dir, std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned()).as_deref());
+    let crew = Crew::new(Http::new(), vault);
     let mines = password.is_some();
-    let router = router(Web { password, crew: crew.clone() }, &dir)?;
+    let closed = crew.vault.closed.clone();
+    let router = router(Web { password, crew: crew.clone() })?;
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Dropster {} is on port {port}", env!("CARGO_PKG_VERSION"));
-    if mines {
+    for name in &crew.vault.taken {
+        println!("{name} was readable and is now encrypted");
+    }
+    if let Some(text) = closed {
+        println!("{text}, so nothing is mined and the page stays closed");
+    } else if mines {
         crew.start()?;
     } else {
         println!("PASSWORD is not set, so nothing is mined and the page stays closed");

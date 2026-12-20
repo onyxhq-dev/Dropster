@@ -34,6 +34,7 @@ let retry;
 let pending = null;
 let accent = localStorage.getItem('accent');
 let widgetKey;
+let encrypted;
 let plans = null;
 let stats = null;
 let chart = 'drops';
@@ -1142,6 +1143,7 @@ function generalPart() {
       h('div', { class: 'ask' }, h('input', { type: 'text', readonly: true, value: widget, 'aria-label': t('Address of the widget'), onfocus: e => e.currentTarget.select() }), button(t('Copy'), () => copy(widget), 'act low', 'widget'))),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
       h('p', { class: 'dim' }, t('Dropster {}. This browser stays signed in for 30 days.', S.version)),
+      h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, set DATA_KEY to a long random text in the settings of the container.')),
       h('div', { class: 'acts' }, button(t('Lock this browser'), async () => {
         await ask('/api/close', '').catch(e => toast(e.message));
         location.reload();
@@ -1239,7 +1241,7 @@ function render() {
     tabs('tabs', PARTS, open);
     for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
     if (open === 'accounts') draw('part-accounts', [people, S.account, S.offer, S.games, found], crewPart);
-    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey], generalPart);
+    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey, encrypted], generalPart);
     else if (open === 'messages') draw('part-messages', [S.notify, S.stars], messagesPart);
     else {
       draw('modes', S.mode, modes);
@@ -1296,10 +1298,15 @@ setInterval(() => {
   tabIcon();
 }, 200);
 
-function gate(passwordSet) {
+function gate(passwordSet, closed) {
   $('app').hidden = true;
   $('gate').hidden = false;
   const brand = h('p', { class: 'brand' }, h('i'), h('span', {}, 'Dropster'));
+  if (closed) {
+    $('gate').replaceChildren(brand, h('h1', {}, t('The saved data cannot be opened')), h('p', {}, said(closed)),
+      h('p', {}, closed.startsWith('DATA_KEY') ? t('Correct DATA_KEY in the settings of the container and start Dropster again. If the key is lost, empty the data folder and sign in again. Nothing is mined until then, and nothing saved is changed or deleted.') : t('Make sure the data folder can be written and has free space. Put a damaged file back from a backup or delete it, what was in it is then gone. Then start Dropster again. Nothing is mined until then, and nothing saved is changed or deleted.')));
+    return;
+  }
   if (!passwordSet) {
     $('gate').replaceChildren(brand, h('h1', {}, t('Set a password first')),
       h('p', {}, t('On Unraid, click the container, choose Edit, fill in Password and press Apply. Then open this page again. Nothing is mined until then.')));
@@ -1342,8 +1349,9 @@ async function start() {
   if (build && build !== hello.build) return location.reload();
   build = hello.build;
   skew = hello.now - Date.now() / 1000;
-  if (!hello.signed_in) return gate(hello.password_set);
+  if (!hello.signed_in) return gate(hello.password_set, hello.closed);
   widgetKey = hello.widget;
+  encrypted = hello.encrypted;
   source?.close();
   source = new EventSource(`/api/state/${seat}`);
   source.addEventListener('people', e => {
