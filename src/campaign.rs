@@ -273,6 +273,7 @@ const MOST_LIVE: usize = 100;
 
 pub(crate) const LONGEST_NAME: usize = 300;
 const LONGEST_ADDRESS: usize = 500;
+const MOST_AFTER: usize = 50;
 
 pub(crate) fn label(name: &str) -> String {
     name.chars().take(LONGEST_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
@@ -342,6 +343,12 @@ impl RawDrop {
     fn read(self) -> Option<TimedDrop> {
         let required = self.required_minutes_watched.unwrap_or(0).min(MOST_MINUTES);
         let (minutes, claimed, claim_id) = self.progress.map(RawProgress::read).unwrap_or_default();
+        let after: Vec<String> = (self.precondition_drops.into_iter().flatten().map(|d| d.id))
+            .chain(self.requires_drop_ids.into_iter().flatten())
+            .collect();
+        if after.len() > MOST_AFTER {
+            return None;
+        }
         Some(TimedDrop {
             starts_at: seconds(&self.start_at)?,
             ends_at: seconds(&self.end_at)?,
@@ -350,9 +357,7 @@ impl RawDrop {
             required,
             minutes,
             needs_sub: self.required_subs.unwrap_or(0) > 0,
-            after: (self.precondition_drops.into_iter().flatten().map(|d| d.id))
-                .chain(self.requires_drop_ids.into_iter().flatten())
-                .collect(),
+            after,
             rewards: (self.benefit_edges.into_iter().flatten().map(|e| e.benefit))
                 .chain(self.rewards.into_iter().flatten())
                 .map(|b| Reward {
@@ -1111,6 +1116,13 @@ pub(crate) mod tests {
             (many(MOST_DROPS).len(), many(MOST_DROPS)[0].drops.len(), many(MOST_DROPS + 1).len()),
             (9, MOST_DROPS, 8)
         );
+    }
+    #[test]
+    fn a_campaign_whose_drop_waits_for_far_too_many_others_is_left_out() {
+        let waits = |n: usize| {
+            changed(|c| c["drops"][0]["preconditionDrops"] = (0..n).map(|n| json!({"id": n.to_string()})).collect())
+        };
+        assert_eq!((waits(50).len(), waits(50)[0].drops[0].after.len(), waits(51).len()), (9, 50, 8));
     }
     #[test]
     fn channels_of_the_list_need_a_real_twitch_name() {
