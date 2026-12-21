@@ -99,9 +99,9 @@ pub async fn search(http: &Http, text: &str) -> Result<Vec<Found>> {
     let (status, answer) = http.send(|c| c.post(GQL).headers(headers.clone()).body(body.clone())).await?;
     let answer = check_answer("Search", status, &answer)?;
     let edges = |list: &Value| list["edges"].as_array().cloned().unwrap_or_default();
-    let near = edges(&answer["data"]["near"]).into_iter().map(|mut e| e["node"].take());
-    let typed = edges(&answer["data"]["typed"]).into_iter().map(|mut e| e["node"]["content"]["user"].take());
-    let far = edges(&answer["data"]["far"]["channels"]).into_iter().map(|mut e| e["item"].take());
+    let near = edges(&answer["data"]["near"]).into_iter().map(|e| e["node"].clone());
+    let typed = edges(&answer["data"]["typed"]).into_iter().map(|e| e["node"]["content"]["user"].clone());
+    let far = edges(&answer["data"]["far"]["channels"]).into_iter().map(|e| e["item"].clone());
     let mut found: Vec<Found> = Vec::new();
     for user in near.chain(typed).chain(far).filter_map(|u| read_found(&u)) {
         let fits = user.login.contains(&name) || user.name.to_lowercase().contains(&name);
@@ -126,14 +126,14 @@ impl Twitch {
     }
 
     pub async fn inventory(&self) -> Result<Inventory> {
-        let mut answer = self.gql(&INVENTORY, json!({"fetchRewardCampaigns": false})).await?;
-        parse_inventory(&answer["data"]["currentUser"]["inventory"].take())
+        let answer = self.gql(&INVENTORY, json!({"fetchRewardCampaigns": false})).await?;
+        parse_inventory(&answer["data"]["currentUser"]["inventory"])
     }
 
     pub async fn progress(&self) -> Result<Value> {
         let mut answer = self.ask("Progress", json!({"operationName": "Progress", "query": PROGRESS})).await?;
-        match answer["data"]["currentUser"].take() {
-            Value::Object(mut user) => Ok(user.remove("inventory").unwrap_or_default()),
+        match answer.pointer_mut("/data/currentUser") {
+            Some(Value::Object(user)) => Ok(user.remove("inventory").unwrap_or_default()),
             _ => Err(Error::Data("progress")),
         }
     }
@@ -141,11 +141,8 @@ impl Twitch {
     pub async fn events(&self) -> Result<Value> {
         let body = json!({"operationName": "Events", "query": STANDING, "variables": {"login": self.account.login}});
         let mut answer = self.ask("Events", body).await?;
-        if answer["data"]["currentUser"]["inventory"].is_object() {
-            Ok(answer["data"].take())
-        } else {
-            Err(Error::Data("events"))
-        }
+        let whole = answer.pointer("/data/currentUser/inventory").is_some_and(Value::is_object);
+        answer.get_mut("data").filter(|_| whole).map(Value::take).ok_or(Error::Data("events"))
     }
 
     pub async fn picture(&self) -> Option<String> {
@@ -198,7 +195,7 @@ impl Twitch {
         let body = json!({"operationName": "OpenChest", "query": OPEN_CHEST, "variables": input});
         let answer = self.ask("OpenChest", body).await?;
         let after = answer["data"]["claimCommunityPoints"]["currentPoints"].as_i64();
-        Ok(after.zip(points["balance"].as_i64()).map_or(0, |(after, before)| (after - before).max(0)))
+        Ok(after.zip(points["balance"].as_i64()).map_or(0, |(after, before)| after.saturating_sub(before).max(0)))
     }
 
     pub async fn codes(&self) -> Result<Vec<Voucher>> {
@@ -876,5 +873,76 @@ mod tests {
         let edges = json!([one("fine_1"), one("two words"), one("line\nbreak"), one(&long)]);
         let channels = read_channels(&json!({"data": {"game": {"streams": {"edges": edges}}}}));
         assert_eq!(channels.iter().map(|c| c.login.as_str()).collect::<Vec<_>>(), ["fine_1"]);
+    }
+
+    fn says(body: &'static str) -> Http {
+        use std::io::{Read, Write};
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut caller in door.incoming().flatten() {
+                let (mut heard, mut part) = (Vec::new(), [0; 4096]);
+                let whole = |heard: &[u8]| {
+                    let text = String::from_utf8_lossy(heard).to_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        return false;
+                    };
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length: "));
+                    body.len() >= length.and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+                };
+                while !whole(&heard) {
+                    match caller.read(&mut part) {
+                        Ok(n) if n > 0 => heard.extend(&part[..n]),
+                        _ => break,
+                    }
+                }
+                let _ = write!(
+                    caller,
+                    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Http::fake(at)
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_another_shape_is_an_error_and_never_a_crash() {
+        let account = || Account {
+            client_id: TV.into(),
+            access_token: "token".into(),
+            user_id: "1".into(),
+            login: "someone".into(),
+            device_id: "DEVICE".into(),
+        };
+        for odd in [
+            "[]",
+            "5",
+            "\"text\"",
+            r#"{"data":[]}"#,
+            r#"{"data":7}"#,
+            r#"{"data":{"currentUser":"x"}}"#,
+            r#"{"data":{"currentUser":[1]}}"#,
+            r#"{"data":{"currentUser":{"inventory":[2]}}}"#,
+            r#"{"data":{"near":{"edges":[1,"x",[3]]},"typed":{"edges":[1,{"node":5},{"node":{"content":[4]}}]},"far":{"channels":{"edges":[[1],6]}}}}"#,
+            r#"{"data":{"near":[],"typed":"x","far":{"channels":1}}}"#,
+            r#"{"data":{"users":[1,"x",{"channel":[]}],"game":{"streams":{"edges":[1,{"node":[]}]}},"user":[],"channel":3}}"#,
+        ] {
+            let http = says(odd);
+            assert!(search(&http, "kai").await.unwrap().is_empty(), "{odd}");
+            let twitch = Twitch::new(http, account());
+            assert!(matches!(twitch.inventory().await, Err(Error::Data(_))), "{odd}");
+            assert!(!matches!(twitch.progress().await, Ok(Value::Object(_))), "{odd}");
+            assert!(matches!(twitch.events().await, Err(Error::Data(_))), "{odd}");
+            assert!(twitch.picture().await.is_none() && !twitch.claim("x").await.unwrap(), "{odd}");
+            assert!(twitch.channels("rust").await.unwrap().is_empty(), "{odd}");
+            assert!(twitch.links(&["one".into()]).await.is_ok_and(|links| links.is_empty()) || !odd.contains("users"));
+            assert!(twitch.favorites(&["one".into()]).await.is_ok_and(|all| all.is_empty()) || !odd.contains("users"));
+            assert_eq!(twitch.open_chest("one").await.unwrap(), 0, "{odd}");
+            assert!(twitch.codes().await.is_err() && twitch.playback("one").await.is_err(), "{odd}");
+            assert!(twitch.live("one").await.unwrap().is_none(), "{odd}");
+        }
+        let chest = r#"{"data":{"channel":{"id":"c","self":{"communityPoints":{"balance":-5,"availableClaim":{"id":"x"}}}},"claimCommunityPoints":{"currentPoints":9223372036854775807}}}"#;
+        assert_eq!(Twitch::new(says(chest), account()).open_chest("one").await.unwrap(), i64::MAX);
     }
 }
