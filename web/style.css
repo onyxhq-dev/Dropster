@@ -410,6 +410,7 @@ code{display:block;font:600 16px/1.5 ui-monospace,Consolas,monospace;letter-spac
   .catalog .cover{grid-row:1/4}
   .catalog h3{grid-column:2/-1}
   .catalog .tools{grid-column:2/-1;justify-self:start}
+  .notices .small.out{display:block;margin:12px -56px 0 -72px;text-align:center}
 }
 @media (prefers-reduced-motion:no-preference){
   .fill i,.stop::after{transition:width .6s}
