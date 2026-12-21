@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::twitch::Twitch;
 
 const USHER: &str = "https://usher.ttvnw.net/api/channel/hls";
+const MOST_SEGMENTS: usize = 20;
 
 pub enum Poll {
     Watched(usize),
@@ -112,14 +113,16 @@ async fn request(twitch: &Twitch, method: reqwest::Method, address: &str) -> Res
 }
 
 pub fn lowest(master: &str) -> Option<String> {
-    addresses(master, "#EXT-X-STREAM-INF").last().map(str::to_owned)
+    addresses(master, "#EXT-X-STREAM-INF").last().filter(|a| a.starts_with("https://")).map(str::to_owned)
 }
 
 pub fn segments(media: &str, base: &str) -> Vec<String> {
     let Ok(base) = Url::parse(base) else {
         return Vec::new();
     };
-    addresses(media, "#EXTINF")
+    let all: Vec<&str> = addresses(media, "#EXTINF").collect();
+    all.iter()
+        .skip(all.len().saturating_sub(MOST_SEGMENTS))
         .filter_map(|line| base.join(line).ok())
         .filter(|url| url.scheme() == "https")
         .map(String::from)
@@ -152,5 +155,23 @@ mod tests {
             ["https://video.example/ad1.ts", "https://video.example/live/seg2.ts", "https://video.example/seg3.ts"]
         );
         assert!(segments("<html>", "https://video.example/").is_empty());
+    }
+
+    #[test]
+    fn only_the_last_segments_of_a_long_list_are_asked_in_their_order() {
+        let long: String = (0..5000).map(|n| format!("#EXTINF:2.0,live\nseg{n}.ts\n")).collect();
+        let s = segments(&long, "https://video.example/live/160.m3u8");
+        let names: Vec<String> = (4980..5000).map(|n| format!("https://video.example/live/seg{n}.ts")).collect();
+        assert_eq!(s, names);
+    }
+
+    #[test]
+    fn playlists_and_segments_are_only_taken_from_https() {
+        for other in ["http://video.example/160.m3u8", "160.m3u8", "/live/160.m3u8", "ftp://video.example/160.m3u8"] {
+            assert_eq!(lowest(&format!("#EXTM3U\n#EXT-X-STREAM-INF:B=1\n{other}\n")), None, "{other}");
+        }
+        let media = "#EXTINF:2.0,live\nhttp://video.example/a.ts\n#EXTINF:2.0,live\nb.ts\n";
+        assert_eq!(segments(media, "https://video.example/live/160.m3u8"), ["https://video.example/live/b.ts"]);
+        assert!(segments(media, "http://video.example/live/160.m3u8").is_empty());
     }
 }
