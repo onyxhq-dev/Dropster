@@ -51,11 +51,25 @@ function fill(text, values) {
   return parts.some(part => part instanceof Node) ? parts : parts.join('');
 }
 const t = (text, ...values) => fill(words.page[text] ?? text, values);
+function gaps(parts, text) {
+  const end = text.length - parts.at(-1).length;
+  if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) return null;
+  const found = [];
+  let at = parts[0].length;
+  for (const part of parts.slice(1, -1)) {
+    const next = text.indexOf(part, at + 1);
+    if (next < 0) return null;
+    found.push(text.slice(at, next));
+    at = next + part.length;
+  }
+  return at < end ? [...found, text.slice(at, end)] : null;
+}
 function said(text) {
   if (words.said[text]) return words.said[text];
-  for (const [rule, to] of rules) {
-    const found = text?.match(rule);
-    if (found) return fill(to, found.slice(1));
+  if (typeof text !== 'string' || text.length > 1000) return text;
+  for (const [parts, to] of rules) {
+    const found = gaps(parts, text);
+    if (found) return fill(to, found);
   }
   return text;
 }
@@ -69,8 +83,7 @@ async function speak(id) {
   const list = id === 'en' ? { page: {}, said: {} } : await (await fetch(`/lang/${id}.json`)).json();
   if (wanted !== id) return false;
   [words, lang, local] = [list, id, LANGS[id][1]];
-  rules = Object.entries(words.said).filter(([key]) => key.includes('{}'))
-    .map(([key, to]) => [new RegExp(`^${key.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replaceAll('{}', '(.+?)')}$`), to]);
+  rules = Object.entries(words.said).filter(([key]) => key.includes('{}')).map(([key, to]) => [key.split('{}'), to]);
   document.documentElement.lang = lang;
   for (const [e, text, name] of fixed) {
     if (name) e.setAttribute(name, t(text));

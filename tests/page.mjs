@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const code = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+const lines = code.split('\n');
+function piece(start) {
+  const from = lines.findIndex(line => line.startsWith(start));
+  assert(from >= 0, start);
+  const to = lines.findIndex((line, i) => i >= from && /^(\S.*;|})$/.test(line));
+  return lines.slice(from, to + 1).join('\n');
+}
+function page(lang) {
+  const list = JSON.parse(readFileSync(new URL(`../web/lang/${lang}.json`, import.meta.url), 'utf8'));
+  const made = [];
+  const h = (tag, props, text) => (made.push({ ...props, text }), made.at(-1));
+  const parts = ['function fill', 'const t = ', 'function gaps', 'function said'].map(piece);
+  const at = lines.findIndex(line => line.startsWith('  rules = '));
+  const rule = lines.slice(at, lines.findIndex((line, i) => i >= at && line.endsWith(';')) + 1).join('\n');
+  assert(at >= 0);
+  return new Function('h', 'Node', 'list', `let words, rules;
+    ${parts.join('\n')}
+    words = list;
+    ${rule}
+    return { said, gaps };`)(h, class {}, list);
+}
+
+const de = page('de');
+
+assert.equal(de.said('Claimed Hat (Rust)'), 'Abgeholt: Hat (Rust)');
+assert.equal(de.said('Claimed Hat (blue) (Rust (Console))'), 'Abgeholt: Hat (blue) (Rust (Console))');
+assert.equal(de.said('Day 2 of 7 done: Hat (Rust)'), 'Tag 2 von 7 geschafft: Hat (Rust)');
+assert.equal(de.said('a.json in the data folder cannot be moved to b.json: no room'), 'a.json im Datenordner lässt sich nicht nach b.json verschieben: no room');
+assert.equal(de.said('demo went offline'), 'demo ist offline gegangen');
+assert.equal(de.said(' went offline'), ' went offline');
+assert.equal(de.said('Paused'), 'Pausiert');
+assert.equal(de.said('Some other text'), 'Some other text');
+assert.equal(de.said(undefined), undefined);
+for (const lang of ['de', 'es', 'fr']) {
+  const { said } = page(lang);
+  const list = JSON.parse(readFileSync(new URL(`../web/lang/${lang}.json`, import.meta.url), 'utf8')).said;
+  for (const [text, to] of Object.entries(list)) {
+    let n = 0;
+    const filled = text.replaceAll('{}', () => `name ${++n}`);
+    n = 0;
+    assert.equal(said(filled), to.replaceAll('{}', () => `name ${++n}`), `${lang}: ${text}`);
+  }
+}
+
+const long = 'Claimed ' + 'x'.repeat(1000) + ' (Rust)';
+assert.equal(de.said(long), long);
+for (const [rule, bad] of [['{} in the data folder cannot be moved to {}: {}', ' in the data folder cannot be moved to '], ['Day {} of {} done: {} ({})', ' of '],
+  ['Day {} of {} done: {} ({})', ' of x done: '], ['Twitch did not count {} ({}), trying again in {} hours', ' (']]) {
+  const text = rule.split('{}')[0] + bad.repeat(600000 / bad.length);
+  const start = performance.now();
+  assert.equal(de.gaps(rule.split('{}'), text), null);
+  assert(performance.now() - start < 500, `${rule} took ${performance.now() - start} ms`);
+}
+assert.deepEqual(de.gaps(['', ' A ', ''], 'x A  A y'), ['x', ' A y']);
+assert.deepEqual(de.gaps(['', ' A ', ''], ' A  A y'), [' A ', 'y']);
+assert.equal(de.gaps(['', ' A ', ''], ' A y'), null);
+assert.equal(de.gaps(['ab', 'bc'], 'abc'), null);
+assert.deepEqual(de.gaps(['ab', 'bc'], 'abxbc'), ['x']);
+
+console.log('page ok');

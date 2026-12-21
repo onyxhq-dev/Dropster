@@ -24,3 +24,4 @@ jobs:
       - run: cargo +1.100 clippy --all-targets --locked -- -D warnings
       - run: cargo +1.100 test --locked
       - run: for file in web/*.js; do node --check "$file"; done
+      - run: node tests/page.mjs
