@@ -64,6 +64,19 @@ function gaps(parts, text) {
   }
   return at < end ? [...found, text.slice(at, end)] : null;
 }
+function gaps(parts, text) {
+  const end = text.length - parts.at(-1).length;
+  if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) return null;
+  const found = [];
+  let at = parts[0].length;
+  for (const part of parts.slice(1, -1)) {
+    const next = text.indexOf(part, at + 1);
+    if (next < 0) return null;
+    found.push(text.slice(at, next));
+    at = next + part.length;
+  }
+  return at < end ? [...found, text.slice(at, end)] : null;
+}
 function said(text) {
   if (words.said[text]) return words.said[text];
   if (typeof text !== 'string' || text.length > 1000) return text;
@@ -1011,7 +1024,7 @@ async function readFiles(files) {
     try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
     if (Array.isArray(json?.priority)) {
       mine.games = json.priority.filter(g => typeof g === 'string');
-      mine.mode = ['priority_list', 'ending_soonest', 'low_availability'][json.priority_mode?.data ?? json.priority_mode ?? 0];
+      mine.mode = ['priority_list', 'ending_soonest', 'low_availability'].find((_, i) => i === (json.priority_mode?.data ?? json.priority_mode ?? 0));
     } else {
       try { await ask(`/api/login-file/${of}`, bytes, 'application/octet-stream'); } catch (e) { mine.error = `${file.name}: ${said(e.message)}`; }
     }

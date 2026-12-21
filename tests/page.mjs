@@ -16,12 +16,13 @@ function page(lang) {
   const parts = ['function fill', 'const t = ', 'function gaps', 'function said'].map(piece);
   const at = lines.findIndex(line => line.startsWith('  rules = '));
   const rule = lines.slice(at, lines.findIndex((line, i) => i >= at && line.endsWith(';')) + 1).join('\n');
-  assert(at >= 0);
+  const mode = lines.find(line => line.includes('mine.mode = '));
+  assert(at >= 0 && mode);
   return new Function('h', 'Node', 'list', `let words, rules;
     ${parts.join('\n')}
     words = list;
     ${rule}
-    return { said, gaps };`)(h, class {}, list);
+    return { said, gaps, t, mode: json => { const mine = {}; ${mode} return mine.mode; } };`)(h, class {}, list);
 }
 
 const de = page('de');
@@ -61,4 +62,11 @@ assert.equal(de.gaps(['', ' A ', ''], ' A y'), null);
 assert.equal(de.gaps(['ab', 'bc'], 'abc'), null);
 assert.deepEqual(de.gaps(['ab', 'bc'], 'abxbc'), ['x']);
 
+assert.equal(de.mode({ priority: [], priority_mode: 0 }), 'priority_list');
+assert.equal(de.mode({ priority: [], priority_mode: 1 }), 'ending_soonest');
+assert.equal(de.mode({ priority: [], priority_mode: { data: 2 } }), 'low_availability');
+assert.equal(de.mode({ priority: [] }), 'priority_list');
+for (const bad of ['length', 'constructor', 'map', '1', 3, -1, 1.5, [1], true, { data: 'length' }, { data: null }]) {
+  assert.equal(de.mode({ priority: [], priority_mode: bad }), undefined, JSON.stringify(bad));
+}
 console.log('page ok');
