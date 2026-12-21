@@ -428,6 +428,9 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
         match mine.get(campaign.id.as_str()) {
             Some(known) => {
                 campaign.linked = known.linked.or(campaign.linked);
+                if known.link_url.is_some() {
+                    campaign.link_url = known.link_url.clone();
+                }
                 for drop in &mut campaign.drops {
                     if let Some(k) = known.drops.iter().find(|k| k.id == drop.id) {
                         (drop.minutes, drop.claimed, drop.claim_id) = (k.minutes, k.claimed, k.claim_id.clone());
@@ -1088,6 +1091,25 @@ pub(crate) mod tests {
         assert_eq!((live.len(), live[0], live[99]), (100, "live149", "live50"));
     }
 
+    #[test]
+    fn the_link_page_that_twitch_names_wins_over_the_one_of_the_list() {
+        let mut list = parse_list(LIST).unwrap();
+        for c in &mut list {
+            c.link_url = Some("https://other.example/link".into());
+        }
+        let mut mine = inventory();
+        let own = named(&mine.campaigns, "DbD: Terrifier").link_url.clone();
+        let bare = mine.campaigns.iter_mut().find(|c| c.name == "Madden 27 ZC 12/18").unwrap();
+        bare.link_url = None;
+        let a = merge(list, &mine, &HashMap::new());
+        let link = |name| named(&a, name).link_url.as_deref();
+        assert_eq!(
+            (own.as_deref(), link("DbD: Terrifier")),
+            (Some("https://account.bhvr.com/twitch/dbd"), own.as_deref())
+        );
+        assert_eq!(link("Madden 27 ZC 12/18"), Some("https://other.example/link"));
+        assert_eq!(link("Holidays in Atreia"), Some("https://other.example/link"));
+    }
     #[test]
     fn long_lists_and_long_inventories_are_joined_in_one_pass() {
         let list = parse_list(LIST).unwrap();
