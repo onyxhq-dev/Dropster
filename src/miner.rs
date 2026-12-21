@@ -377,7 +377,7 @@ impl Miner {
         if self.can_mine(now) && self.choose.due <= now {
             let done = self.choose_channel(now).await;
             if done.as_ref().is_err_and(Error::retryable) {
-                self.avoid.clear();
+                self.avoid.retain(|_, until| *until > now + AVOID);
             }
             self.settle(now, done, |m| &mut m.choose, SHOW_AFTER).await;
         }
@@ -4268,6 +4268,20 @@ mod tests {
         let mut t = automatic(world).await;
         t.run(MINUTE).await;
         assert_eq!(t.world(|w| w.asked("DirectoryPage_Game")), MOST_SPOTS);
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_did_not_count_stays_aside_when_twitch_stumbles() {
+        let mut world = World::new(START);
+        made_up(&mut world, 5, "elsewhere");
+        let mut t = automatic(world).await;
+        t.run(12 * MINUTE).await;
+        assert_eq!(t.noted("No progress on elsewhere"), 1);
+        t.world(|w| w.down = true);
+        t.run(6 * MINUTE).await;
+        t.world(|w| w.down = false);
+        t.run(20 * MINUTE).await;
+        assert_eq!((t.noted("Watching elsewhere"), t.watching().as_str()), (1, "nobody"));
     }
 
     #[tokio::test]
