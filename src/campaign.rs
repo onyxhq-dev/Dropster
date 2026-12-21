@@ -604,6 +604,11 @@ impl Campaign {
         whole(&self.chains(), drop)
     }
 
+    pub fn needs(&self) -> Vec<u32> {
+        let chains = self.chains();
+        self.drops.iter().map(|d| whole(&chains, d)).collect()
+    }
+
     fn chains(&self) -> Chains<'_> {
         let mut open: HashMap<&str, Vec<&TimedDrop>> = HashMap::new();
         for drop in self.drops.iter().filter(|d| !d.claimed) {
@@ -778,8 +783,11 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
 
 pub fn moved(before: &[Campaign], after: &Inventory) -> Vec<String> {
     let far = |d: &TimedDrop| (d.done, d.minutes);
-    let was = |drop: &str| before.iter().flat_map(|c| &c.drops).find(|d| d.id == drop).map_or((0, 0), far);
-    let rose = |c: &&Campaign| c.drops.iter().any(|d| far(d) > was(&d.id));
+    let mut was: HashMap<&str, (u32, u32)> = HashMap::new();
+    for drop in before.iter().flat_map(|c| &c.drops) {
+        was.entry(&drop.id).or_insert(far(drop));
+    }
+    let rose = |c: &&Campaign| c.drops.iter().any(|d| far(d) > was.get(d.id.as_str()).copied().unwrap_or((0, 0)));
     after.campaigns.iter().filter(rose).map(|c| c.id.clone()).collect()
 }
 
@@ -1002,8 +1010,8 @@ pub(crate) mod tests {
     #[test]
     fn many_drops_that_wait_for_all_earlier_ones_are_counted_at_once() {
         let mut c = chained(300);
-        for n in 0..300 {
-            c.drops[n].after = (0..n).map(|m| format!("d{m}")).collect();
+        for (n, drop) in c.drops.iter_mut().enumerate() {
+            drop.after = (0..n).map(|m| format!("d{m}")).collect();
         }
         assert_eq!((c.need(&c.drops[0]), c.need(&c.drops[7]), c.need(&c.drops[299])), (10, 80, 3000));
         assert_eq!(c.next(*NOW).unwrap().id, "d0");
@@ -1016,8 +1024,8 @@ pub(crate) mod tests {
     #[test]
     fn drops_that_wait_for_each_other_do_not_hold_the_program() {
         let mut c = chained(80);
-        for n in 0..80 {
-            c.drops[n].after = (0..80).map(|m| format!("d{m}")).collect();
+        for drop in &mut c.drops {
+            drop.after = (0..80).map(|m| format!("d{m}")).collect();
         }
         assert!(c.drops.iter().all(|d| (10..=810).contains(&c.need(d))));
         let first = c.drops[0].clone();
@@ -1027,8 +1035,8 @@ pub(crate) mod tests {
     #[test]
     fn huge_minutes_do_not_wrap() {
         let mut c = chained(3);
-        for n in 0..3 {
-            (c.drops[n].required, c.drops[n].after) = (u32::MAX - 5, (0..n).map(|m| format!("d{m}")).collect());
+        for (n, drop) in c.drops.iter_mut().enumerate() {
+            (drop.required, drop.after) = (u32::MAX - 5, (0..n).map(|m| format!("d{m}")).collect());
         }
         assert_eq!(c.need(&c.drops[2]), u32::MAX);
         c.drops[0].minutes = 7;

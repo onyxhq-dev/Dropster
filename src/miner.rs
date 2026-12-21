@@ -41,6 +41,7 @@ const MOST_GAMES: usize = 200;
 const MOST_STREAMERS: usize = 50;
 const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
+const PLAN_WORK: usize = 2_000_000;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
 const PRIVATE: [&str; 8] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden"];
@@ -770,9 +771,13 @@ impl Miner {
 
     fn handed_out(&mut self, now: i64, before: &[Campaign]) {
         let mut new = Vec::new();
+        let mut earlier: HashMap<&str, &TimedDrop> = HashMap::new();
+        for drop in before.iter().flat_map(|c| &c.drops) {
+            earlier.entry(&drop.id).or_insert(drop);
+        }
         for c in self.all.iter().filter(|c| c.event) {
             for d in &c.drops {
-                let Some(was) = before.iter().flat_map(|c| &c.drops).find(|was| was.id == d.id) else {
+                let Some(was) = earlier.get(d.id.as_str()) else {
                     continue;
                 };
                 let over = d.claimed && (was.done > 0 || was.minutes > 0);
@@ -1695,7 +1700,8 @@ impl Miner {
         let mut steps: Vec<Step> = Vec::new();
         let mut running = self.current.as_ref().map(|c| c.campaign.clone());
         let mut at = now;
-        for _ in 0..MOST_STEPS {
+        let drops: usize = all.iter().filter(|c| self.picked(c)).map(|c| c.drops.len()).sum();
+        for _ in 0..MOST_STEPS.min(PLAN_WORK / drops.max(1)) {
             at = self.resting(at).unwrap_or(at);
             if self.resting(at).is_some() {
                 break;
@@ -1771,10 +1777,11 @@ impl Miner {
         let drops: Vec<Value> = c
             .drops
             .iter()
-            .map(|d| {
+            .zip(c.needs())
+            .map(|(d, need)| {
                 json!({
                     "id": d.id, "name": d.name, "image": d.image(),
-                    "required": d.required, "minutes": d.minutes, "need": c.need(d), "claimed": d.claimed,
+                    "required": d.required, "minutes": d.minutes, "need": need, "claimed": d.claimed,
                     "after": d.after, "sub": d.needs_sub, "starts": d.starts_at, "ends": d.closes(),
                     "times": d.times, "done": d.done, "inside": inside(d),
                     "wear": d.wear.as_ref().map(|w| &w.name), "worn": d.wear.as_ref().is_some_and(|w| w.on),
@@ -4307,5 +4314,56 @@ mod tests {
         assert_eq!((all.as_array().unwrap().len(), first["required"].as_u64()), (2000, Some(100_000)));
         assert_eq!(first["name"].as_str().unwrap().len(), 300);
         assert!(t.say(Command::Plan).await.unwrap().contains("steps"));
+    }
+
+    fn long_campaigns(t: &Test, campaigns: usize, drops: usize) -> Vec<Campaign> {
+        let one = t.miner.all.iter().find(|c| c.id == "rust").unwrap();
+        let drop = |c: usize, d: usize| TimedDrop {
+            id: format!("{c}-{d}"),
+            required: 1,
+            minutes: 0,
+            claimed: false,
+            claim_id: None,
+            ..one.drops[0].clone()
+        };
+        let long = |c: usize| Campaign {
+            id: format!("long{c}"),
+            event: true,
+            drops: (0..drops).map(|d| drop(c, d)).collect(),
+            ..one.clone()
+        };
+        (0..campaigns).map(long).collect()
+    }
+
+    #[tokio::test]
+    async fn very_long_campaigns_are_shown_and_counted_in_one_pass() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.all = long_campaigns(&t, 300, 500);
+        t.miner.inventory.as_mut().unwrap().campaigns = t.miner.all.clone();
+        let all: Value = serde_json::from_str(&t.say(Command::Catalog).await.unwrap()).unwrap();
+        assert_eq!((all.as_array().unwrap().len(), &all[299]["drops"][499]["need"]), (300, &json!(1)));
+        let before = t.miner.events();
+        t.miner.all[7].drops[9].done = 1;
+        t.miner.handed_out(t.now, &before);
+        assert_eq!(t.noted("Day 1 of 1 done"), 1);
+        t.miner.inventory.as_mut().unwrap().campaigns[5].drops[3].minutes = 1;
+        assert_eq!(moved(&t.miner.all, t.miner.inventory.as_ref().unwrap()), ["long5"]);
+    }
+
+    #[tokio::test]
+    async fn the_plan_of_a_far_too_long_list_stops_after_a_limited_amount_of_work() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        let short = long_campaigns(&t, 4, 400);
+        t.miner.all = long_campaigns(&t, 50, 400);
+        let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
+        let steps = plan["steps"].as_array().unwrap();
+        let drops: usize = steps.iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
+        assert_eq!((steps.len(), drops), (1, PLAN_WORK / 20_000));
+        t.miner.all = short;
+        let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
+        let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
+        assert_eq!(drops, MOST_STEPS);
     }
 }
