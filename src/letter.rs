@@ -13,6 +13,8 @@ const WORDS: [(&str, &str); 3] = [
     ("fr", include_str!("../web/lang/fr.json")),
 ];
 
+const LANG: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum About {
@@ -30,6 +32,14 @@ pub struct Letters {
 }
 
 impl Letters {
+    pub fn bound(&mut self) {
+        let all = [About::Claimed, About::Trouble, About::Link, About::Campaigns];
+        self.about = all.into_iter().filter(|a| self.about.contains(a)).collect();
+        if self.lang.len() > LANG {
+            self.lang.clear();
+        }
+    }
+
     pub fn host(&self) -> Option<String> {
         let url = Url::parse(&self.address).ok()?;
         matches!(url.scheme(), "http" | "https").then(|| url.host_str().map(str::to_owned))?

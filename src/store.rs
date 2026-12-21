@@ -20,6 +20,7 @@ const DAYS: usize = 400;
 const EVENTS: usize = 200;
 const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
+const SKIPS: usize = 500;
 const TEXT: usize = 300;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,28 @@ pub struct Settings {
     pub redeem: BTreeMap<String, (String, String)>,
 }
 
+impl Settings {
+    fn bound(&mut self) {
+        if let Some(rest) = &mut self.rest {
+            rest.days.sort_unstable();
+            rest.days.dedup();
+        }
+        self.rest.take_if(|rest| !rest.right());
+        if self.skip.len() > SKIPS {
+            let mut ends: Vec<i64> = self.skip.values().copied().collect();
+            ends.sort_unstable();
+            let first = ends[ends.len() - SKIPS];
+            self.skip.retain(|_, end| *end >= first);
+            while self.skip.len() > SKIPS {
+                self.skip.pop_first();
+            }
+        }
+        if let Some(letters) = &mut self.letters {
+            letters.bound();
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rest {
     pub from: i64,
@@ -63,7 +86,7 @@ pub struct Rest {
 impl Rest {
     pub fn right(&self) -> bool {
         let minute = |m: i64| (0..24 * 60).contains(&m);
-        let days = !self.days.is_empty() && self.days.iter().all(|d| (1..=7).contains(d));
+        let days = (1..=7).contains(&self.days.len()) && self.days.iter().all(|d| (1..=7).contains(d));
         minute(self.from) && minute(self.to) && days && TimeZone::get(&self.zone).is_ok()
     }
 
@@ -160,7 +183,7 @@ pub struct Store {
 
 impl Store {
     pub fn open(vault: &Arc<Vault>, dir: &Path) -> Result<Store> {
-        let store = Store {
+        let mut store = Store {
             vault: vault.clone(),
             dir: dir.to_owned(),
             tag: String::new(),
@@ -172,7 +195,8 @@ impl Store {
         Ok(store)
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
+        self.settings.bound();
         self.vault.write(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
     }
 
@@ -399,6 +423,68 @@ mod tests {
         store.note(3800, Kind::Switched, "Watching one");
         store.note(3900, Kind::Switched, "Watching one");
         assert_eq!(store.activity.len(), 5);
+    }
+
+    #[test]
+    fn a_saved_schedule_that_is_not_right_is_dropped_and_the_program_starts() {
+        let dir = temp_dir();
+        let put = |rest: &str| {
+            let body = format!(r#"{{"games":["Rust"],"rest":{rest}}}"#);
+            crate::vault::tests::put(dir.join("config/settings.json"), body.as_bytes()).unwrap();
+            open(&dir).unwrap().settings
+        };
+        for wrong in [
+            r#"{"from":6000,"to":10,"days":[1,2,3,4,5,6,7],"zone":"UTC"}"#,
+            r#"{"from":0,"to":-1,"days":[1],"zone":"UTC"}"#,
+            r#"{"from":0,"to":10,"days":[0],"zone":"UTC"}"#,
+            r#"{"from":0,"to":10,"days":[1],"zone":"Mars/Base"}"#,
+        ] {
+            let settings = put(wrong);
+            assert!(settings.rest.is_none() && settings.games == ["Rust"], "{wrong}");
+            assert!(!std::fs::read_to_string(dir.join("config/settings.json")).unwrap().contains("zone"), "{wrong}");
+        }
+        let kept = put(r#"{"from":60,"to":10,"days":[7,1],"zone":"UTC"}"#).rest.unwrap();
+        assert_eq!((kept.until(0), kept.from, kept.to, kept.days), (None, 60, 10, vec![1, 7]));
+    }
+
+    #[test]
+    fn a_schedule_has_at_most_seven_different_days() {
+        let dir = temp_dir();
+        let rest = |days: Vec<i8>| Rest { from: 0, to: 60, days, zone: "UTC".into() };
+        assert!(rest((1..8).collect()).right() && !rest(vec![1; 8]).right());
+        let days = [7, 3, 3, 1, 7].repeat(1000).iter().map(|d| d.to_string()).collect::<Vec<_>>().join(",");
+        let body = format!(r#"{{"rest":{{"from":0,"to":60,"days":[{days}],"zone":"UTC"}}}}"#);
+        crate::vault::tests::put(dir.join("config/settings.json"), body.as_bytes()).unwrap();
+        assert_eq!(open(&dir).unwrap().settings.rest.unwrap().days, [1, 3, 7]);
+        let mut store = open(&dir).unwrap();
+        store.settings.rest = Some(rest(vec![2, 2, 5]));
+        store.save().unwrap();
+        assert_eq!(open(&dir).unwrap().settings.rest.unwrap().days, [2, 5]);
+    }
+
+    #[test]
+    fn an_over_long_saved_file_is_cut_to_what_the_page_can_send() {
+        let dir = temp_dir();
+        let skip: Vec<String> = (0..700).map(|n| format!(r#""c{n}":{}"#, 1000 + n)).collect();
+        let about = r#""claimed","link","claimed","link","trouble""#.to_owned() + &r#","claimed""#.repeat(1000);
+        let body = format!(
+            r#"{{"skip":{{{}}},"letters":{{"address":"https://ntfy.sh/t","about":[{about}],"lang":"{}"}}}}"#,
+            skip.join(","),
+            "x".repeat(5000)
+        );
+        crate::vault::tests::put(dir.join("config/settings.json"), body.as_bytes()).unwrap();
+        let mut store = open(&dir).unwrap();
+        let (skip, letters) = (&store.settings.skip, store.settings.letters.as_ref().unwrap());
+        assert_eq!((skip.len(), skip.contains_key("c199"), skip.contains_key("c200")), (500, false, true));
+        assert_eq!((letters.about.len(), letters.lang.as_str(), letters.address.as_str()), (3, "", "https://ntfy.sh/t"));
+        assert!(std::fs::metadata(dir.join("config/settings.json")).unwrap().len() < 20_000);
+        store.settings.skip = (0..499).map(|n| (format!("c{n}"), 5)).collect();
+        store.settings.letters.as_mut().unwrap().lang = "de".into();
+        store.settings.skip.insert("mine".into(), 1);
+        store.save().unwrap();
+        let store = open(&dir).unwrap();
+        assert_eq!((store.settings.skip.len(), store.settings.skip.get("mine")), (500, Some(&1)));
+        assert_eq!(store.settings.letters.unwrap().lang, "de");
     }
 
     #[test]

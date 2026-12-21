@@ -2692,6 +2692,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lists_that_are_too_long_are_refused_or_cut_by_every_command() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(MINUTE).await;
+        let rest = |days: Vec<i8>| Rest { from: 0, to: 60, days, zone: "UTC".into() };
+        assert!(t.say(Command::Rest { rest: Some(rest(vec![7; 300_000])) }).await.is_err());
+        t.say(Command::Rest { rest: Some(rest(vec![7, 7, 1])) }).await.unwrap();
+        assert_eq!(t.state()["rest"]["days"], json!([1, 7]));
+        let about = [About::Link, About::Claimed].repeat(1000);
+        t.say(Command::Notify { address: Some("https://ntfy.sh/t".into()), about, lang: "x".repeat(100_000) })
+            .await
+            .unwrap();
+        let saved = t.miner.store.settings.letters.clone().unwrap();
+        assert_eq!((saved.about, saved.lang.as_str()), (vec![About::Claimed, About::Link], ""));
+        let mut copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
+        copy["rest"]["days"] = json!(vec![7; 300_000]);
+        assert!(t.say(Command::Restore { copy: copy.clone() }).await.is_err());
+        copy["rest"]["days"] = json!([3, 3]);
+        copy["skip"] = (0..20_000).map(|n| (format!("c{n}"), json!(i64::MAX))).collect::<serde_json::Map<_, _>>().into();
+        t.say(Command::Restore { copy }).await.unwrap();
+        assert_eq!((t.miner.store.settings.skip.len(), &t.state()["rest"]["days"]), (500, &json!([3])));
+        t.miner.store.settings.skip = (0..500).map(|n| (format!("c{n}"), START + n)).collect();
+        t.say(Command::Skip { id: "rust".into(), on: true }).await.unwrap();
+        let skip = &t.miner.store.settings.skip;
+        assert_eq!((skip.len(), skip.contains_key("rust"), skip.contains_key("c0")), (500, true, false));
+        assert!(std::fs::metadata(t.dir.join("config/settings.json")).unwrap().len() < 30_000);
+    }
+
+    #[tokio::test]
     async fn an_event_goes_on_where_one_of_its_categories_is_streamed() {
         let mut world = party(1);
         world.channel("cards_one", "Cards");
