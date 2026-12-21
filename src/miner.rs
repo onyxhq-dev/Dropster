@@ -1651,8 +1651,13 @@ impl Miner {
                 }
                 continue;
             };
-            let campaign = all.iter_mut().find(|c| c.id == id).expect("it is in this list");
-            let (from, drop) = (at, campaign.next(at).expect("only these are in the order").clone());
+            let Some(campaign) = all.iter_mut().find(|c| c.id == id) else {
+                break;
+            };
+            let Some(drop) = campaign.next(at).cloned() else {
+                break;
+            };
+            let from = at;
             let mut minutes = campaign.need(&drop);
             if self.ends(from, minutes) > drop.closes() {
                 campaign.drops.iter_mut().filter(|d| d.id == drop.id).for_each(|d| d.skip = true);
@@ -1660,8 +1665,7 @@ impl Miner {
             }
             let cut = later.filter(|later| *later < self.ends(from, minutes));
             if let Some(cut) = cut {
-                let all: Vec<u32> = (1..minutes).collect();
-                minutes = all.partition_point(|m| self.ends(from, *m) <= cut) as u32;
+                minutes = longest(minutes, |m| self.ends(from, m) <= cut);
             }
             let to = self.ends(from, minutes);
             at = cut.unwrap_or(to);
@@ -1837,6 +1841,19 @@ fn plain(e: impl Into<Error>) -> String {
         Error::Busy | Error::Status(_) => "Twitch has a problem right now, try again in a minute".into(),
         e => e.to_string(),
     }
+}
+
+fn longest(below: u32, fits: impl Fn(u32) -> bool) -> u32 {
+    let (mut low, mut high) = (0, below.saturating_sub(1));
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
 }
 
 fn stops_everything(e: &Error) -> bool {
@@ -4028,5 +4045,17 @@ mod tests {
             assert!(twitch || !login, "{what}");
             assert!(!what.contains("video.example") || what.contains("m3u8") || what.starts_with("HEAD"), "{what}");
         }
+    }
+
+    #[test]
+    fn the_longest_time_that_fits_is_found_without_a_list_of_all_minutes() {
+        for below in 0..40u32 {
+            for most in 0..45u32 {
+                let all: Vec<u32> = (1..below).collect();
+                assert_eq!(longest(below, |m| m <= most), all.partition_point(|m| *m <= most) as u32);
+            }
+        }
+        assert_eq!(longest(u32::MAX, |m| m <= 4_000_000_000), 4_000_000_000);
+        assert_eq!((longest(u32::MAX, |_| true), longest(u32::MAX, |_| false)), (u32::MAX - 1, 0));
     }
 }
