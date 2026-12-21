@@ -272,13 +272,15 @@ pub const MOST_MINUTES: u32 = 100_000;
 const MOST_LIVE: usize = 100;
 
 pub(crate) const LONGEST_NAME: usize = 300;
+const LONGEST_ADDRESS: usize = 500;
 
 pub(crate) fn label(name: &str) -> String {
     name.chars().take(LONGEST_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 pub(crate) fn picture(address: Option<String>) -> String {
-    address.filter(|a| a.starts_with(PICTURES) && a.bytes().all(|b| b.is_ascii_graphic())).unwrap_or_default()
+    let plain = |a: &String| a.len() <= LONGEST_ADDRESS && a.bytes().all(|b| b.is_ascii_graphic());
+    address.filter(|a| a.starts_with(PICTURES) && plain(a)).unwrap_or_default()
 }
 
 pub(crate) fn site(address: Option<&str>) -> Option<String> {
@@ -1057,6 +1059,8 @@ pub(crate) mod tests {
         for odd in ["a\nb.png", "a b.png", "a\tb.png", "\u{e4}.png", "a\u{7f}.png", "a.png\r\nx: y"] {
             assert_eq!(picture(Some(format!("{PICTURES}{odd}"))), "", "{odd:?}");
         }
+        let long = |length: usize| format!("{PICTURES}{}", "a".repeat(length - PICTURES.len()));
+        assert_eq!((picture(Some(long(500))).len(), picture(Some(long(501))).len()), (500, 0));
     }
 
     fn changed(change: impl FnOnce(&mut Value)) -> Vec<Campaign> {
