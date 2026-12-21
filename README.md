@@ -67,7 +67,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 - Without a password it opens with an address inside your home network, like `http://192.168.1.10:8477` or `http://tower.local:8477`, and behind a reverse proxy with a domain of your own, like `https://dropster.example`.
 - **Behind a reverse proxy that can be reached from the internet, everybody who knows the address can use Dropster. A stranger could even set a password and lock you out. Add a password first.**
 - Add a password too before the port itself can be reached from the internet, for example on a rented server, with a forwarded port or with public IPv6. Docker can hide where a visitor comes from, and Dropster then takes strangers for people in your home network.
-- Without a password, a domain with a port in the address, like `http://dropster.example:8477`, does not open, because other websites could use Dropster that way. Behind a proxy with https it opens with a port too. For the same reason, without a password Dropster itself should not sit on plain http port 80, and a proxy that passes on every name should not use plain http at all.
+- Without a password, a domain with a port in the address, like `http://dropster.example:8477`, does not open, because other websites could use Dropster that way. Behind a proxy with https it opens with a port too. For the same reason, without a password Dropster itself should not sit on plain http port 80, and a proxy that passes on every name should not use plain http at all. One rest is known: a browser that was told to treat such a plain http address as secure is let in as if it came over https.
 - Addresses from 100.64.0.0 to 100.127.255.255 count as your home network too. Tailscale uses them, and so do some internet providers for their customers.
 - Forgot it? Set `PASSWORD` in the settings of the container, it always wins over the one from the page. Without `DATA_KEY` you can also stop Dropster, delete `config/password.hash` in the data folder and start it again, then it opens without one. With `DATA_KEY` Dropster stays closed when that file is missing.
 - Lock this browser under Settings, General signs out that one browser. A new password signs out all of them and gives the widget a new address. Without a password, stop Dropster, delete `config/session.key` in the data folder and start it again for that, with `DATA_KEY` also set `PASSWORD` for that one start.
@@ -82,7 +82,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
-They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines. New packages carry a proof of that, check one with `gh attestation verify oci://ghcr.io/onyxhq-dev/dropster:latest --repo onyxhq-dev/Dropster`.
+They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines. New packages carry a proof of that, check one with `gh attestation verify oci://ghcr.io/onyxhq-dev/dropster:nightly --repo onyxhq-dev/Dropster`.
 
 ## Encrypt the data
 
@@ -104,7 +104,7 @@ Copy the whole line, also the `=` at the end, and keep it in your password manag
 <details><summary>More about the key</summary>
 
 - A disk or a backup that also holds the Docker settings holds the key too. On most servers that is the same disk, on Unraid it is `docker.img` and the flash drive. So a lost disk is only protected when the data folder is on another disk than Docker.
-- It keeps others from reading the data, not from changing or replacing files in the data folder. A readable file that is put there is taken over at the next start, and the log names it. Only `config/password.hash` and `config/session.key` are not: when one of them is readable or missing next to encrypted files, Dropster stays closed and says so, until you set `PASSWORD` in the settings of the container. An older encrypted copy of a file can still be put back.
+- It keeps others from reading the data, not from changing or replacing files in the data folder. A readable file that is put there is taken over at the next start, and the log names it. Only `config/password.hash` and `config/session.key` are not: when one of them is readable or missing next to encrypted files, Dropster stays closed and says so, until you set `PASSWORD` in the settings of the container. Somebody who may empty or rename the files in the data folder still gets a fresh Dropster without password and without login, and only `PASSWORD` in the settings of the container holds against that. While `PASSWORD` is set the page takes no password of its own, so keep it set, or add a new password on the page right after you remove it, because until then the page is open. An older encrypted copy of a file can still be put back.
 - The container log still shows the activity lines in readable form.
 - Files that are there already are encrypted at the first start with the key. What was on the disk before may still be found there with special tools until it is overwritten.
 - The lists of campaigns stay readable. They are the same for everybody.
