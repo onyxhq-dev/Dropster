@@ -26,17 +26,30 @@ impl Default for Http {
 
 impl Http {
     pub fn new() -> Http {
-        let with = |policy| {
+        Http::with(true)
+    }
+
+    fn with(https: bool) -> Http {
+        let with = |policy, https| {
             let client = Client::builder().timeout(Duration::from_secs(10)).pool_idle_timeout(Duration::from_secs(10));
-            client.referer(false).redirect(policy).build().expect("the HTTP client has fixed settings")
+            client
+                .https_only(https)
+                .referer(false)
+                .redirect(policy)
+                .build()
+                .expect("the HTTP client has fixed settings")
         };
+        let safe = Policy::custom(|to| match to.url().scheme() {
+            "https" if to.previous().len() < 10 => to.follow(),
+            _ => to.stop(),
+        });
         let keeps = Policy::custom(|to| match to.status().as_u16() {
             307 | 308 if to.previous().len() < 5 => to.follow(),
             _ => to.stop(),
         });
         Http {
-            client: with(Policy::default()),
-            strict: with(keeps),
+            client: with(safe, https),
+            strict: with(keeps, false),
             next: Arc::new(Mutex::new(Instant::now())),
             #[cfg(test)]
             fake: None,
@@ -45,7 +58,7 @@ impl Http {
 
     #[cfg(test)]
     pub fn fake(at: std::net::SocketAddr) -> Http {
-        Http { fake: Some(at), ..Http::new() }
+        Http { fake: Some(at), ..Http::with(false) }
     }
 
     pub fn strict(&self) -> Http {
@@ -125,11 +138,63 @@ mod tests {
 
     #[tokio::test]
     async fn an_error_never_shows_the_address() {
-        let e = Http::new().send(|c| c.get("http://127.0.0.1:1/x.m3u8?sig=SECRET&token=SECRET")).await.unwrap_err();
-        assert!(matches!(e, Error::Net(_)));
-        for text in [format!("{e}"), format!("{e:?}")] {
-            assert!(!text.contains("SECRET") && !text.contains("m3u8"), "{text}");
+        for http in [Http::new(), Http::new().strict()] {
+            let e = http.send(|c| c.get("http://127.0.0.1:1/x.m3u8?sig=SECRET&token=SECRET")).await.unwrap_err();
+            assert!(matches!(e, Error::Net(_)));
+            for text in [format!("{e}"), format!("{e:?}")] {
+                assert!(!text.contains("SECRET") && !text.contains("m3u8"), "{text}");
+            }
         }
+    }
+
+    async fn serve(status: u16, to: String) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+        use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse};
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (at, log) = (listener.local_addr().unwrap(), seen.clone());
+        let app = Router::new().fallback(move |request: Request| async move {
+            let secret = ["authorization", "cookie"].iter().any(|name| request.headers().contains_key(*name));
+            log.lock().unwrap().push(format!("{} {} {secret}", request.method(), request.uri().path()));
+            (StatusCode::from_u16(status).unwrap(), [("location", to)]).into_response()
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (at, seen)
+    }
+
+    #[tokio::test]
+    async fn only_the_client_for_messages_speaks_plain_http() {
+        let (at, seen) = serve(200, String::new()).await;
+        let e = Http::new().send(|c| c.get(format!("http://{at}/list"))).await.unwrap_err();
+        assert!(matches!(e, Error::Net(_)) && seen.lock().unwrap().is_empty(), "{e}");
+        assert_eq!(Http::new().strict().send(|c| c.post(format!("http://{at}/topic"))).await.unwrap().0, 200);
+        assert_eq!(*seen.lock().unwrap(), ["POST /topic false"]);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_plain_http_is_not_followed() {
+        let (inside, seen) = serve(200, String::new()).await;
+        for status in [301, 302, 303, 307, 308] {
+            let (first, _) = serve(status, format!("http://{inside}/cgi-bin/reboot")).await;
+            let answer = Http::fake(first).send(|c| c.get("https://lists.example/campaigns")).await;
+            assert_eq!(answer.map(|a| a.0).ok(), Some(status));
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_host_does_not_get_the_login() {
+        let (other, seen) = serve(200, String::new()).await;
+        let (first, asked) = serve(307, format!("http://{other}/hook")).await;
+        let login = |c: &Client| {
+            c.post(format!("http://{first}/hook"))
+                .header("authorization", "OAuth SECRET")
+                .header("cookie", "auth-token=SECRET")
+        };
+        assert_eq!(Http::new().strict().send(login).await.unwrap().0, 200);
+        assert_eq!(
+            (asked.lock().unwrap().join(","), seen.lock().unwrap().join(",")),
+            ("POST /hook true".into(), "POST /hook false".into())
+        );
     }
 
     #[tokio::test]
@@ -151,7 +216,7 @@ mod tests {
             let _ = s.read(&mut [0; 1024]);
             s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").unwrap();
         });
-        let (status, body) = Http::new().send(|c| c.get(format!("http://{at}/"))).await.unwrap();
+        let (status, body) = Http::new().strict().send(|c| c.get(format!("http://{at}/"))).await.unwrap();
         assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
     }
 }

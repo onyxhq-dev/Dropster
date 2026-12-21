@@ -63,7 +63,7 @@ async fn run(port: u16) -> Result<()> {
 }
 
 async fn health(port: u16) -> Result<()> {
-    match Http::new().send(|c| c.get(format!("http://127.0.0.1:{port}/health"))).await? {
+    match Http::new().strict().send(|c| c.get(format!("http://127.0.0.1:{port}/health"))).await? {
         (200, _) => Ok(()),
         (status, _) => Err(Error::Status(status)),
     }
@@ -82,4 +82,30 @@ async fn stopped() {
 #[cfg(not(unix))]
 async fn stopped() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_health_check_asks_its_own_port_over_plain_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = asked.clone();
+        let app = axum::Router::new().route(
+            "/health",
+            axum::routing::get(move || async move {
+                match count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                    0 => axum::http::StatusCode::OK,
+                    _ => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        assert!(health(port).await.is_ok());
+        assert!(matches!(health(port).await, Err(Error::Status(503))));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
 }
