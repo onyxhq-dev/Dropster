@@ -32,7 +32,7 @@ use crate::crew::Crew;
 use crate::error::Result;
 use crate::import::token_from_cookies;
 use crate::miner::Command;
-use crate::vault::{SALT, Vault, stretch};
+use crate::vault::{GUARDED, SALT, Vault, stretch};
 
 const COOKIE: &str = "dropster";
 const WIDGET: &str = "widget";
@@ -84,6 +84,7 @@ pub struct Web {
 #[derive(Default)]
 struct Kept {
     secret: Vec<u8>,
+    guarded: bool,
     floor: i64,
     ended: Vec<(i64, u64)>,
 }
@@ -134,19 +135,24 @@ impl IntoResponse for Opened {
 }
 
 impl Kept {
-    fn read(vault: &Vault) -> Result<Kept> {
+    fn read(vault: &Vault, guarded: bool) -> Result<Kept> {
         let path = vault.root.join(KEY);
         let body = vault.read(&path)?.unwrap_or_default();
-        let Some((secret, rest)) = body.split_at_checked(32) else {
-            let mut kept = Kept { secret: vec![0; 32], ..Kept::default() };
-            getrandom::fill(&mut kept.secret).expect("the system has random numbers");
+        let mut kept = Kept { secret: vec![0; GUARDED], guarded, ..Kept::default() };
+        match body.split_at_checked(GUARDED) {
+            Some((secret, rest)) => {
+                let numbers = rest.get(1..).unwrap_or_default().as_chunks::<8>().0;
+                let mut numbers = numbers.iter().map(|number| i64::from_be_bytes(*number));
+                kept.secret.copy_from_slice(secret);
+                kept.floor = numbers.next().unwrap_or_default();
+                kept.ended = std::iter::from_fn(|| Some((numbers.next()?, numbers.next()? as u64))).collect();
+            }
+            None => getrandom::fill(&mut kept.secret).expect("the system has random numbers"),
+        }
+        if kept.body() != body {
             vault.write(&path, &kept.body())?;
-            return Ok(kept);
-        };
-        let mut numbers = rest.as_chunks::<8>().0.iter().map(|number| i64::from_be_bytes(*number));
-        let floor = numbers.next().unwrap_or_default();
-        let ended = std::iter::from_fn(|| Some((numbers.next()?, numbers.next()? as u64))).collect();
-        Ok(Kept { secret: secret.to_vec(), floor, ended })
+        }
+        Ok(kept)
     }
 
     fn goes_on(&self, one: &(i64, u64)) -> bool {
@@ -155,7 +161,8 @@ impl Kept {
 
     fn body(&self) -> Vec<u8> {
         let ended = self.ended.iter().flat_map(|(ends, id)| [ends.to_be_bytes(), id.to_be_bytes()]).flatten();
-        self.secret.iter().copied().chain(self.floor.to_be_bytes()).chain(ended).collect()
+        let head = self.secret.iter().copied().chain([self.guarded.into()]);
+        head.chain(self.floor.to_be_bytes()).chain(ended).collect()
     }
 }
 
@@ -326,6 +333,17 @@ impl App {
         saved
     }
 
+    fn guard(&self, guarded: bool) -> Result<()> {
+        let mut kept = self.kept.lock().expect("never held while something fails");
+        if kept.guarded == guarded {
+            return Ok(());
+        }
+        kept.guarded = guarded;
+        let saved = self.web.crew.vault.write(&self.web.crew.vault.root.join(KEY), &kept.body());
+        kept.guarded = saved.is_ok() == guarded;
+        saved
+    }
+
     fn goes_on(&self, door: &Arc<Door>, sessions: &[(i64, u64)]) -> bool {
         let kept = self.kept.lock().expect("never held while something fails");
         let open = sessions.is_empty() || sessions.iter().any(|one| kept.goes_on(one));
@@ -366,7 +384,7 @@ impl App {
         let (vault, removes) = (&self.web.crew.vault, given.new.is_empty() && matches!(door.mode, Mode::Page(_)));
         let path = vault.root.join(SAVED);
         let saved = if removes {
-            vault.remove(SAVED).map(|()| None)
+            self.guard(false).and_then(|()| vault.remove(SAVED)).map(|()| None)
         } else if given.new.chars().count() < SHORTEST {
             return (StatusCode::CONFLICT, format!("The password needs at least {SHORTEST} characters"))
                 .into_response();
@@ -374,14 +392,17 @@ impl App {
             let mut body = vec![0; SALT];
             getrandom::fill(&mut body).expect("the system has random numbers");
             body.extend(stretched(body.clone(), given.new).await);
-            vault.write(&path, &body).map(|()| Some(body))
+            vault.write(&path, &body).and_then(|()| self.guard(true)).map(|()| Some(body))
         };
         let door = match saved {
             Ok(saved) => {
                 let secret = &self.kept.lock().expect("never held while something fails").secret;
                 Arc::new(Door::new(secret, None, saved))
             }
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            Err(e) => {
+                let _ = self.guard(matches!(door.mode, Mode::Page(_)));
+                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            }
         };
         let answer = if removes { cookie("", 0) } else { cookie(&door.cookie(now()), DAYS * 86400) };
         *self.door.lock().expect("never held while something fails") = Some(door);
@@ -397,9 +418,9 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
     let fixed = web.password.as_deref().filter(|p| !p.is_empty());
     let (mut kept, mut door) = (Kept::default(), None);
     if vault.closed.is_none() {
-        kept = Kept::read(vault)?;
-        let saved = if fixed.is_some() { None } else { vault.read(&vault.root.join(SAVED))? };
-        door = Some(Arc::new(Door::new(&kept.secret, fixed, saved)));
+        let saved = vault.read(&vault.root.join(SAVED))?;
+        kept = Kept::read(vault, saved.is_some())?;
+        door = Some(Arc::new(Door::new(&kept.secret, fixed, saved.filter(|_| fixed.is_none()))));
     }
     let mode = door.as_ref().map_or("none", |door| door.name());
     let mut hasher = DefaultHasher::new();
@@ -894,6 +915,9 @@ mod tests {
             Vault::open(&dir, Some("another key for it")).closed.clone().unwrap(),
             Vault::open(&temp_dir(), Some("no real key")).closed.clone().unwrap(),
             "{} in the data folder is damaged".into(),
+            "{} in the data folder is missing and only PASSWORD in the settings of the container opens Dropster again".into(),
+            "{} in the data folder is not encrypted and only PASSWORD in the settings of the container opens Dropster again"
+                .into(),
             "{} in the data folder cannot be moved to {}: {}".into(),
         ];
         for name in LANGUAGES {
@@ -1152,6 +1176,111 @@ mod tests {
         let plain = temp_dir();
         assert_eq!(page(&plain, None).await.change("", json!({"new": "the first one"})).await.status(), 200);
         assert!(Vault::open(&plain, Some(KEY)).taken.contains(&SAVED.to_owned()));
+    }
+
+    async fn closed(dir: &Path, name: &str) -> bool {
+        let p = page_with(Vault::open_for(dir, Some(KEY), false), None).await;
+        let hello = p.hello("").await;
+        let text = hello["closed"].as_str().unwrap_or_default();
+        assert_eq!(
+            hello["signed_in"] == false && p.get("/api/state/1").send().await.unwrap().status() == 401,
+            !text.is_empty()
+        );
+        text.starts_with(name) && text.contains("PASSWORD in the settings of the container")
+    }
+
+    #[tokio::test]
+    async fn with_a_key_a_removed_or_swapped_door_file_does_not_open_the_page() {
+        let dir = temp_dir();
+        let strict = || Vault::open_for(&dir, Some(KEY), false);
+        let (hash, key, aside) = (dir.join(SAVED), dir.join(super::KEY), dir.join("aside"));
+        let p = page_with(strict(), None).await;
+        let widget = p.hello("").await["widget"].clone();
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        assert_eq!(p.change(&cookie, json!({"old": "the first one", "new": ""})).await.status(), 200);
+        assert_eq!(page_with(strict(), None).await.hello("").await["password"], "none");
+        let cookie = cookie_of(&p.change("", json!({"new": "the first one"})).await);
+        p.crew.vault.write(&dir.join("config/settings.json"), b"{}").unwrap();
+        assert!(page_with(strict(), None).await.signed_in(&cookie).await);
+        let saved = files(&dir);
+        let mut forged = vec![1; SALT];
+        forged.extend(stretch(&forged, b"of a stranger"));
+        std::fs::rename(&hash, &aside).unwrap();
+        assert!(closed(&dir, SAVED).await);
+        std::fs::write(&hash, &forged).unwrap();
+        assert!(closed(&dir, SAVED).await);
+        assert_eq!(std::fs::read(&hash).unwrap(), forged);
+        std::fs::rename(&aside, &hash).unwrap();
+        std::fs::rename(&key, &aside).unwrap();
+        assert!(closed(&dir, super::KEY).await);
+        std::fs::write(&key, [7; 32]).unwrap();
+        assert!(closed(&dir, super::KEY).await);
+        std::fs::remove_file(&hash).unwrap();
+        assert!(closed(&dir, super::KEY).await);
+        std::fs::remove_file(&key).unwrap();
+        assert!(closed(&dir, super::KEY).await);
+        std::fs::write(&hash, &forged).unwrap();
+        assert!(closed(&dir, SAVED).await);
+        std::fs::rename(&aside, &key).unwrap();
+        std::fs::remove_file(&hash).unwrap();
+        assert!(closed(&dir, SAVED).await);
+        std::fs::write(&hash, &forged).unwrap();
+        let owner = page_with(Vault::open_for(&dir, Some(KEY), true), Some("from the container")).await;
+        assert!(owner.hello("").await["closed"].is_null() && owner.open("of a stranger").await.status() == 403);
+        let inside = owner.cookie("from the container").await;
+        assert!(owner.hello(&inside).await["widget"] != widget && !hash.exists());
+        let p = page_with(strict(), None).await;
+        let hello = p.hello("").await;
+        assert!(hello["closed"].is_null() && hello["password"] == "none" && hello["widget"] == widget, "{hello}");
+        for (name, body) in &saved {
+            std::fs::write(name, body).unwrap();
+        }
+        assert!(page_with(strict(), None).await.signed_in(&cookie).await);
+    }
+
+    #[tokio::test]
+    async fn data_from_before_opens_with_a_key_and_is_guarded_from_then_on() {
+        let secret = [7; 32];
+        let mut saved = vec![1; SALT];
+        saved.extend(stretch(&saved, b"the old one"));
+        let door = Door::new(&secret, None, Some(saved.clone()));
+        let (dir, cookie, widget) = (temp_dir(), format!("dropster={}", door.cookie(now())), door.sign(WIDGET));
+        let before = Vault::open(&dir, Some(KEY));
+        for (name, body) in [(super::KEY, &secret[..]), (SAVED, &saved), ("config/settings.json", b"{}")] {
+            before.write(&dir.join(name), body).unwrap();
+        }
+        let p = page_with(Vault::open_for(&dir, Some(KEY), false), None).await;
+        let hello = p.hello(&cookie).await;
+        assert!(hello["signed_in"] == true && hello["password"] == "page" && hello["widget"] == *widget, "{hello}");
+        std::fs::remove_file(dir.join(SAVED)).unwrap();
+        assert!(closed(&dir, SAVED).await);
+        let dir = temp_dir();
+        let before = Vault::open(&dir, Some(KEY));
+        before.write(&dir.join(super::KEY), &secret).unwrap();
+        before.write(&dir.join("config/settings.json"), b"{}").unwrap();
+        let hello = page_with(Vault::open_for(&dir, Some(KEY), false), None).await.hello("").await;
+        assert!(hello["closed"].is_null() && hello["password"] == "none", "{hello}");
+        assert!(!closed(&dir, "").await);
+        let dir = temp_dir();
+        let before = Vault::open(&dir, Some(KEY));
+        before.write(&dir.join("session.key"), &secret).unwrap();
+        before.write(&dir.join("settings.json"), b"{}").unwrap();
+        let hello = page_with(Vault::open_for(&dir, Some(KEY), true), Some("one")).await.hello("").await;
+        assert!(hello["closed"].is_null() && hello["password"] == "container", "{hello}");
+    }
+
+    #[tokio::test]
+    async fn without_a_key_deleting_the_saved_password_opens_the_page() {
+        let dir = temp_dir();
+        let strict = || Vault::open_for(&dir, None, false);
+        let p = page_with(strict(), None).await;
+        assert_eq!(p.change("", json!({"new": "the first one"})).await.status(), 200);
+        p.crew.vault.write(&dir.join("config/settings.json"), b"{}").unwrap();
+        assert_eq!(page_with(strict(), None).await.hello("").await["password"], "page");
+        std::fs::remove_file(dir.join(SAVED)).unwrap();
+        let hello = page_with(strict(), None).await.hello("").await;
+        assert!(hello["closed"].is_null() && hello["password"] == "none" && hello["signed_in"] == true, "{hello}");
+        assert!(Vault::open_for(&dir, Some(KEY), false).closed.is_none());
     }
 
     #[tokio::test]

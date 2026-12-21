@@ -35,6 +35,9 @@ const NONCE: usize = 12;
 const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 const NO_KEY: &str = "DATA_KEY is not set, but the saved data is encrypted";
 const WRONG_KEY: &str = "DATA_KEY does not fit the saved data";
+pub const GUARDED: usize = 32;
+const DOOR: [&str; 2] = ["config/password.hash", "config/session.key"];
+const OPENS: &str = "and only PASSWORD in the settings of the container opens Dropster again";
 const NOT_A_KEY: &str = "DATA_KEY is not a real key, make one with: openssl rand -base64 32";
 
 pub struct Vault {
@@ -90,10 +93,14 @@ pub fn stretch(salt: &[u8], secret: &[u8]) -> [u8; 32] {
 
 impl Vault {
     pub fn open(root: &Path, key: Option<&str>) -> Arc<Vault> {
+        Vault::open_for(root, key, true)
+    }
+
+    pub fn open_for(root: &Path, key: Option<&str>, owner: bool) -> Arc<Vault> {
         let mut vault =
             Vault { root: root.to_owned(), closed: None, taken: vec![], sorted: false, stays: vec![], key: None };
         let key = key.map(str::trim).filter(|k| !k.is_empty());
-        vault.closed = vault.sort().and_then(|()| vault.unlock(key)).err().map(|e| e.to_string());
+        vault.closed = vault.sort().and_then(|()| vault.unlock(key, owner)).err().map(|e| e.to_string());
         Arc::new(vault)
     }
 
@@ -147,7 +154,7 @@ impl Vault {
         Ok(())
     }
 
-    fn unlock(&mut self, key: Option<&str>) -> Result<()> {
+    fn unlock(&mut self, key: Option<&str>, owner: bool) -> Result<()> {
         let mut files = vec![];
         for (folder, numbered) in self.folders() {
             for name in PRIVATE {
@@ -157,7 +164,7 @@ impl Vault {
                 }
             }
         }
-        let (mut sealed, mut plain, mut aside) = (vec![], vec![], false);
+        let (mut sealed, mut plain, mut aside) = (vec![], Vec::<(PathBuf, Vec<u8>)>::new(), false);
         for (path, kept) in
             files.iter().flat_map(|(path, kept)| [(path.clone(), *kept), (beside(path, ".broken"), false)])
         {
@@ -201,6 +208,27 @@ impl Vault {
             Some(path) => return Err(self.damaged(path)),
             None => {}
         }
+        let [hash, door] = DOOR.map(|name| self.root.join(name));
+        let readable = |path: &Path| plain.iter().any(|(other, _)| other == path);
+        let others = sealed.iter().any(|(path, _)| *path != hash && *path != door);
+        let guarded = sealed
+            .iter()
+            .filter(|(path, _)| *path == door)
+            .any(|(path, body)| self.unseal(path, body).is_ok_and(|text| text.get(GUARDED) == Some(&1)));
+        let put: Vec<&PathBuf> = [(&hash, !sealed.is_empty()), (&door, others)]
+            .into_iter()
+            .filter_map(|(path, counts)| (counts && readable(path)).then_some(path))
+            .collect();
+        let gone = [(&door, others), (&hash, guarded)].into_iter().find(|(path, counts)| *counts && !path.is_file());
+        let wrong = put.first().map(|path| (*path, "is not encrypted")).or(gone.map(|(path, _)| (path, "is missing")));
+        if let Some((path, what)) = wrong.filter(|_| !owner) {
+            return Err(Error::User(format!("{} in the data folder {what} {OPENS}", self.place(path))));
+        }
+        for path in &put {
+            fs::remove_file(path)?;
+        }
+        plain.retain(|(path, _)| !put.contains(&path));
+        plain.sort_by_key(|(path, _)| [&hash, &door].iter().position(|first| *first == path).unwrap_or(DOOR.len()));
         for (path, body) in plain {
             self.write(&path, &body)?;
             self.taken.push(self.place(&path));
@@ -588,6 +616,88 @@ pub(crate) mod tests {
         put(dir.join("logs/stats.json"), b"put there").unwrap();
         assert!(Vault::open(&dir, Some(OTHER)).taken.is_empty());
         assert!(Vault::open(&dir, None).taken.is_empty());
+    }
+
+    fn says(vault: &Vault, name: &str, what: &str) -> bool {
+        let text = format!("{name} in the data folder {what} {OPENS}");
+        vault.closed.as_deref() == Some(&*text)
+    }
+
+    #[test]
+    fn a_readable_door_file_next_to_encrypted_ones_keeps_the_vault_closed() {
+        for (name, at) in DOOR.into_iter().flat_map(|name| [(name, name), (name, &name["config/".len()..])]) {
+            let dir = temp_dir();
+            let vault = Vault::open(&dir, Some(KEY));
+            for file in ["config/settings.json", DOOR[0], DOOR[1]] {
+                vault.write(&dir.join(file), b"mine").unwrap();
+            }
+            fs::remove_file(dir.join(name)).unwrap();
+            put(dir.join(at), b"put there").unwrap();
+            let closed = Vault::open_for(&dir, Some(KEY), false);
+            assert!(says(&closed, name, "is not encrypted") && closed.taken.is_empty(), "{:?}", closed.closed);
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"put there");
+            assert!(Vault::open_for(&dir, Some(KEY), false).closed.is_some());
+            let owner = Vault::open_for(&dir, Some(KEY), true);
+            assert!(owner.closed.is_none() && owner.taken.is_empty() && !dir.join(name).exists(), "{name}");
+            assert_eq!(owner.read(&dir.join("config/settings.json")).unwrap().unwrap(), b"mine");
+        }
+    }
+
+    #[test]
+    fn a_door_file_that_is_gone_keeps_the_vault_closed() {
+        let dir = temp_dir();
+        let (hash, door, settings) = (dir.join(DOOR[0]), dir.join(DOOR[1]), dir.join("config/settings.json"));
+        let mut marked = [7; GUARDED + 1];
+        let strict = || Vault::open_for(&dir, Some(KEY), false);
+        let vault = Vault::open(&dir, Some(KEY));
+        vault.write(&settings, b"mine").unwrap();
+        assert!(says(&strict(), DOOR[1], "is missing"));
+        for (mark, closed) in [(1, true), (0, false), (2, false)] {
+            marked[GUARDED] = mark;
+            vault.write(&door, &marked).unwrap();
+            assert_eq!(says(&strict(), DOOR[0], "is missing"), closed, "{mark}");
+            assert_eq!(strict().closed.is_some(), closed, "{mark}");
+        }
+        vault.write(&door, &marked[..GUARDED]).unwrap();
+        assert_eq!(strict().closed, None);
+        marked[GUARDED] = 1;
+        vault.write(&door, &marked).unwrap();
+        fs::remove_file(&settings).unwrap();
+        assert!(says(&strict(), DOOR[0], "is missing"));
+        let saved = files(&dir);
+        assert_eq!(Vault::open_for(&dir, Some(KEY), true).closed, None);
+        assert_eq!(files(&dir), saved);
+        vault.write(&hash, b"mine").unwrap();
+        assert_eq!(strict().closed, None);
+        fs::rename(&hash, dir.join("config/password.hash.old")).unwrap();
+        assert!(says(&strict(), DOOR[0], "is missing"));
+        let plain = temp_dir();
+        put(plain.join(DOOR[1]), marked).unwrap();
+        put(plain.join("config/settings.json"), b"mine").unwrap();
+        assert_eq!(Vault::open_for(&plain, None, false).closed, None);
+        assert_eq!(Vault::open_for(&plain, Some(KEY), false).closed, None);
+    }
+
+    #[test]
+    fn a_first_encryption_that_stopped_anywhere_still_opens() {
+        let order = [DOOR[0], DOOR[1], "config/account.json", "config/settings.json", "logs/stats.json"];
+        for done in 0..=order.len() {
+            let dir = temp_dir();
+            for name in order {
+                put(dir.join(name), format!("SECRET {name}")).unwrap();
+            }
+            let before = sealed_with(&dir, KEY);
+            for name in &order[..done] {
+                before.write(&dir.join(name), format!("SECRET {name}").as_bytes()).unwrap();
+            }
+            let vault = Vault::open_for(&dir, Some(KEY), false);
+            assert_eq!(vault.closed, None, "{done}");
+            assert_eq!(vault.taken, order[done..], "{done}");
+            for name in order {
+                assert_eq!(vault.read(&dir.join(name)).unwrap().unwrap(), format!("SECRET {name}").as_bytes());
+                assert!(fs::read(dir.join(name)).unwrap().starts_with(MARK));
+            }
+        }
     }
 
     const OLD: [&str; 12] = [

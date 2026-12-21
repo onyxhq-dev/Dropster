@@ -28,7 +28,8 @@ async fn main() -> ExitCode {
 async fn run(port: u16) -> Result<()> {
     let dir = data_dir();
     let password = std::env::var("PASSWORD").ok().filter(|p| !p.is_empty());
-    let vault = Vault::open(&dir, std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned()).as_deref());
+    let key = std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned());
+    let vault = Vault::open_for(&dir, key.as_deref(), password.is_some());
     let crew = Crew::new(Http::new(), vault);
     let closed = crew.vault.closed.clone();
     let (router, mode) = router(Web { password, crew: crew.clone(), slow: SLOW })?;

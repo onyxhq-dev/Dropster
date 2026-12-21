@@ -356,6 +356,8 @@
   "DATA_KEY does not fit the saved data": "DATA_KEY ne correspond pas aux données enregistrées",
   "DATA_KEY is not a real key, make one with: openssl rand -base64 32": "DATA_KEY n'est pas une vraie clé, créez-en une avec : openssl rand -base64 32",
   "{} in the data folder is damaged": "{} dans le dossier de données est endommagé",
+  "{} in the data folder is missing and only PASSWORD in the settings of the container opens Dropster again": "{} manque dans le dossier de données, et seul PASSWORD dans les réglages du conteneur rouvre Dropster",
+  "{} in the data folder is not encrypted and only PASSWORD in the settings of the container opens Dropster again": "{} dans le dossier de données n'est pas chiffré, et seul PASSWORD dans les réglages du conteneur rouvre Dropster",
   "{} in the data folder cannot be moved to {}: {}": "{} dans le dossier de données ne peut pas être déplacé vers {} : {}",
   "Paused by the schedule": "Mis en pause par le planning",
   "Resumed by the schedule": "Repris par le planning",
