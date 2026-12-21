@@ -265,7 +265,7 @@ struct RawAward {
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
 
 pub(crate) fn picture(address: Option<String>) -> String {
-    address.filter(|a| a.starts_with(PICTURES)).unwrap_or_default()
+    address.filter(|a| a.starts_with(PICTURES) && a.bytes().all(|b| b.is_ascii_graphic())).unwrap_or_default()
 }
 
 pub(crate) fn site(address: Option<&str>) -> Option<String> {
@@ -980,5 +980,14 @@ pub(crate) mod tests {
         assert_eq!((c.drops[0].done, c.drops[0].closes()), (u32::MAX, c.drops[0].ends_at));
         let i = Inventory { campaigns: vec![c], awards: HashMap::new() };
         assert!(claimable(&i, *NOW).is_empty());
+    }
+
+    #[test]
+    fn a_picture_address_is_plain_visible_text() {
+        let good = "https://static-cdn.jtvnw.net/a/b-1_2.png?x=1";
+        assert_eq!(picture(Some(good.into())), good);
+        for odd in ["a\nb.png", "a b.png", "a\tb.png", "\u{e4}.png", "a\u{7f}.png", "a.png\r\nx: y"] {
+            assert_eq!(picture(Some(format!("{PICTURES}{odd}"))), "", "{odd:?}");
+        }
     }
 }
