@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use aws_lc_rs::{constant_time, hmac};
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Body, Bytes};
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::extract::{ConnectInfo, Path as Part, RawQuery, Request as HttpRequest, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -17,6 +17,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use futures_util::stream::unfold;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
@@ -50,6 +51,7 @@ const GONE: [std::io::ErrorKind; 3] =
     [std::io::ErrorKind::ConnectionAborted, std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::ConnectionRefused];
 const SILENCE: i64 = 10 * 60;
 pub const SLOW: Duration = Duration::from_secs(30);
+const PATIENCE: u32 = 10;
 const PLACES: usize = 256;
 const SHARE: usize = 64;
 const MOST: usize = 1000;
@@ -538,11 +540,28 @@ pub async fn serve(
     }
 }
 
-async fn whole(app: &App, request: HttpRequest, most: usize) -> std::result::Result<HttpRequest, Response> {
+async fn whole(
+    app: &App,
+    request: HttpRequest,
+    most: usize,
+    longest: u32,
+) -> std::result::Result<HttpRequest, Response> {
     let (head, body) = request.into_parts();
-    match timeout(app.web.slow, to_bytes(body, most)).await {
+    let (slow, mut parts) = (app.web.slow, body.into_data_stream());
+    let read = async {
+        let mut all = vec![];
+        loop {
+            match timeout(slow, parts.next()).await {
+                Ok(Some(Ok(part))) if all.len() + part.len() <= most => all.extend(part),
+                Ok(Some(_)) => return Err(StatusCode::PAYLOAD_TOO_LARGE),
+                Ok(None) => return Ok(all),
+                Err(_) => return Err(StatusCode::REQUEST_TIMEOUT),
+            }
+        }
+    };
+    match timeout(slow * longest, read).await {
         Ok(Ok(body)) => Ok(HttpRequest::from_parts(head, Body::from(body))),
-        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+        Ok(Err(status)) => Err(status.into_response()),
         Err(_) => Err(StatusCode::REQUEST_TIMEOUT.into_response()),
     }
 }
@@ -576,7 +595,8 @@ async fn guard(request: HttpRequest, next: Next) -> Response {
 
 async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) -> Response {
     if app.signed_in(&request) {
-        match whole(&app, request, MAX_BODY).await {
+        let session = app.door().is_some_and(|door| !matches!(door.mode, Mode::None));
+        match whole(&app, request, MAX_BODY, if session { PATIENCE } else { 1 }).await {
             Ok(request) => next.run(request).await,
             Err(answer) => answer,
         }
@@ -591,7 +611,7 @@ async fn only_near(State(app): Shared, request: HttpRequest, next: Next) -> Resp
     if app.refused(&request) {
         return (StatusCode::FORBIDDEN, FAR).into_response();
     }
-    match whole(&app, request, MAX_OPEN).await {
+    match whole(&app, request, MAX_OPEN, 1).await {
         Ok(request) => next.run(request).await,
         Err(answer) => answer,
     }
@@ -1893,7 +1913,6 @@ mod tests {
             ("GET / HTTP/1.1\r\nho".into(), ""),
             ("GET /health HTTP/1.1\r\nhost: x\r\n\r\n".into(), "HTTP/1.1 200"),
             (post("/api/open"), "HTTP/1.1 408"),
-            (post("/api/command/1"), "HTTP/1.1 408"),
         ];
         for (start, answer) in starts {
             let (stream, from) = (raw(&p, "127.0.0.1", &start).await, Instant::now());
@@ -1910,6 +1929,44 @@ mod tests {
             assert!(all.starts_with(answer), "{start}: {all}");
             assert!(from.elapsed() >= Duration::from_millis(900), "{start}");
         }
+    }
+
+    async fn dripped(p: &Page, head: &str, body: &[u8]) -> (String, Duration) {
+        let (stream, from) = (raw(p, "127.0.0.1", head).await, Instant::now());
+        let drip = async {
+            for part in body.chunks(3) {
+                sleep(Duration::from_millis(200)).await;
+                let _ = stream.try_write(part);
+            }
+            std::future::pending::<()>().await
+        };
+        let all = tokio::select! {
+            all = timeout(Duration::from_secs(30), all_of(&stream)) => all.expect(head),
+            () = drip => unreachable!(),
+        };
+        (all.chars().take(12).collect(), from.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_body_that_keeps_coming_gets_more_time_but_only_with_a_session() {
+        let p = hasty_page(Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let head = |cookie: &str, length: usize| {
+            format!(
+                "POST /api/command/1 HTTP/1.1\r\nhost: x\r\ncookie: {cookie}\r\ncontent-type: application/json\r\n\
+                 content-length: {length}\r\n\r\n"
+            )
+        };
+        let seconds = |from: u64, to: u64| Duration::from_millis(from * 1000 - 100)..Duration::from_secs(to);
+        let (answer, took) = dripped(&p, &head(&cookie, GAMES.len()), GAMES.as_bytes()).await;
+        assert!(answer == "HTTP/1.1 200" && took > Duration::from_secs(2), "{answer} {took:?}");
+        let (answer, took) = dripped(&p, &head(&cookie, 100), b"{").await;
+        assert!(answer == "HTTP/1.1 408" && seconds(1, 5).contains(&took), "{answer} {took:?}");
+        let (answer, took) = dripped(&p, &head(&cookie, 1000), &[b' '; 900]).await;
+        assert!(answer == "HTTP/1.1 408" && seconds(10, 15).contains(&took), "{answer} {took:?}");
+        let p = hasty_page(None).await;
+        let (answer, took) = dripped(&p, &head("", 1000), &[b' '; 900]).await;
+        assert!(answer == "HTTP/1.1 408" && seconds(1, 5).contains(&took), "{answer} {took:?}");
     }
 
     async fn greedy(p: &Page, times: usize, room: u32) -> TcpStream {
