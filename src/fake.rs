@@ -33,6 +33,7 @@ pub struct Campaign {
     pub linked: bool,
     pub badges: bool,
     pub chained: bool,
+    pub made_up: bool,
     pub allowed: Vec<String>,
     pub drops: Vec<(String, u32)>,
 }
@@ -160,6 +161,7 @@ impl World {
             linked: true,
             badges: false,
             chained: false,
+            made_up: false,
             allowed: Vec::new(),
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
@@ -253,7 +255,7 @@ impl World {
         let game = live.game.clone();
         let found = match &live.credits {
             Some(id) => self.campaigns.iter().find(|c| c.id == *id),
-            None => self.campaigns.iter().filter(|c| c.game == live.game).find(open),
+            None => self.campaigns.iter().filter(|c| c.game == live.game && !c.made_up).find(open),
         };
         if let Some(campaign) = found.cloned() {
             let open = campaign.drops.iter().filter(|(d, _)| !self.claimed.contains(d));
@@ -411,7 +413,7 @@ impl World {
             "Links" => {
                 let offers = |login: &Value| {
                     let live = self.channels.iter().find(|c| c.on && *login == c.login.as_str())?;
-                    let here = self.campaigns.iter().filter(|c| c.game == live.game);
+                    let here = self.campaigns.iter().filter(|c| c.game == live.game && !c.made_up);
                     Some(
                         here.map(|c| json!({"id": c.id, "self": {"isAccountConnected": c.linked}})).collect::<Vec<_>>(),
                     )
@@ -460,7 +462,9 @@ impl World {
             "Favorites" => {
                 let one = |login: &Value| {
                     let live = self.channels.iter().find(|c| c.on && *login == c.login.as_str());
-                    let drops = live.map(|l| self.campaigns.iter().filter(|c| !l.refuses && c.game == l.game));
+                    let real = |c: &&Campaign| !c.made_up;
+                    let drops =
+                        live.map(|l| self.campaigns.iter().filter(real).filter(|c| !l.refuses && c.game == l.game));
                     let drops = drops.map(|d| d.map(|c| json!({"id": c.id})).collect::<Vec<_>>());
                     json!({"login": login, "stream": live.map(|_| json!({"id": "1"})), "channel": {"viewerDropCampaigns": drops},
                         "broadcastSettings": {"game": live.map(|l| json!({"id": format!("id-{}", l.game)}))}})

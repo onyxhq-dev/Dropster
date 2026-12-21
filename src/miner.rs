@@ -1254,9 +1254,8 @@ impl Miner {
         let attempt = self.attempts.entry(current.campaign.clone()).or_insert_with(new_attempt);
         attempt.tried.push(current.channel.clone());
         let enough = attempt.tried.len() >= TRIES;
-        if self.store.settings.streamers.contains(&current.channel) {
-            self.avoid.insert(current.channel, now + ASIDE);
-        }
+        self.avoid.retain(|_, until| *until > now);
+        self.avoid.insert(current.channel, now + ASIDE);
         if enough && let Some(campaign) = self.campaign(&current.campaign).cloned() {
             self.set_aside(now, &campaign);
         }
@@ -1326,6 +1325,7 @@ impl Miner {
             Command::Mine { campaign } => {
                 let campaign = self.ready(&campaign, now)?;
                 self.attempts.remove(&campaign.id);
+                self.avoid.clear();
                 let found = self.find_channel(now, &campaign, &mut HashMap::new()).await.map_err(plain)?;
                 let (login, place) =
                     found.ok_or_else(|| format!("Nobody is streaming {} with drops right now", campaign.game.name))?;
@@ -4057,5 +4057,60 @@ mod tests {
         }
         assert_eq!(longest(u32::MAX, |m| m <= 4_000_000_000), 4_000_000_000);
         assert_eq!((longest(u32::MAX, |_| true), longest(u32::MAX, |_| false)), (u32::MAX - 1, 0));
+    }
+
+    fn made_up(world: &mut World, count: usize, channel: &str) {
+        for n in 0..count {
+            let ghost = world.campaign(&format!("ghost{n}"), "Chess", 47, &[(&format!("g{n}"), 5)]);
+            (ghost.made_up, ghost.badges, ghost.allowed) = (true, true, vec![channel.into()]);
+        }
+        world.channel(channel, "Chess");
+    }
+
+    #[tokio::test]
+    async fn many_campaigns_that_twitch_does_not_know_cannot_hold_one_channel() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 48, &[("r1", 15)]);
+        world.channel("rust_one", "Rust");
+        made_up(&mut world, 60, "elsewhere");
+        let mut t = automatic(world).await;
+        t.run(6 * HOUR).await;
+        assert!(t.world(|w| w.claimed.contains("r1")));
+        assert!((1..=7).contains(&t.noted("Watching elsewhere")), "{}", t.noted("Watching elsewhere"));
+        assert_eq!(t.noted("Watching elsewhere"), t.noted("No progress on elsewhere"));
+    }
+
+    #[tokio::test]
+    async fn a_campaign_with_one_channel_comes_back_after_its_pause_when_twitch_had_a_hiccup() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 48, &[("r1", 30)]);
+        world.channel("rust_one", "Rust");
+        world.counts = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(13 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("trying again in an hour")), ("nobody", 1));
+        assert!(t.idle().contains("did not count"));
+        t.world(|w| w.counts = true);
+        t.run(45 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+        t.run(20 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.run(30 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("r1")));
+        assert_eq!((t.noted("No progress"), t.noted("did not count")), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_campaign_chosen_by_hand_is_tried_again_at_once_on_the_channel_that_did_not_count() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 48, &[("r1", 30)]);
+        world.channel("rust_one", "Rust");
+        world.counts = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(13 * MINUTE).await;
+        assert_eq!(t.watching(), "nobody");
+        t.world(|w| w.counts = true);
+        t.say(Command::Mine { campaign: "rust".into() }).await.unwrap();
+        assert_eq!(t.watching(), "rust_one");
     }
 }
