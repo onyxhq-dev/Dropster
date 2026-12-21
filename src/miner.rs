@@ -31,6 +31,7 @@ const AVOID: i64 = 5 * 60;
 const AHEAD: i64 = 3 * 60;
 const RISEN: i64 = 5 * 60;
 const REMEMBER: i64 = 7 * 24 * 60 * 60;
+const ADDRESS: usize = 2000;
 const TRIES: usize = 3;
 const ASIDE: i64 = 60 * 60;
 const ASIDE_MOST: i64 = 24 * 60 * 60;
@@ -1506,7 +1507,7 @@ impl Miner {
                 let known = self.store.settings.letters.as_ref().map(|l| l.address.clone());
                 let address = address.map(|a| a.trim().to_owned()).or(known.clone()).unwrap_or_default();
                 let letters = Letters { address, about, lang };
-                if !letters.address.is_empty() && letters.host().is_none() {
+                if letters.address.len() > ADDRESS || !letters.address.is_empty() && letters.host().is_none() {
                     return Err("This is not a web address".into());
                 }
                 if known.is_none_or(|known| known != letters.address) {
@@ -2722,6 +2723,16 @@ mod tests {
             .unwrap();
         let saved = t.miner.store.settings.letters.clone().unwrap();
         assert_eq!((saved.about, saved.lang.as_str()), (vec![About::Claimed, About::Link], ""));
+        let long = |n: usize| Command::Notify {
+            address: Some(format!("https://ntfy.sh/{}", "p".repeat(n - 16))),
+            about: vec![],
+            lang: "en".into(),
+        };
+        assert_eq!(t.say(long(900_000)).await.unwrap_err(), "This is not a web address");
+        assert_eq!(t.say(long(2001)).await.unwrap_err(), "This is not a web address");
+        assert_eq!(t.miner.store.settings.letters.as_ref().unwrap().address, "https://ntfy.sh/t");
+        t.say(long(2000)).await.unwrap();
+        assert_eq!(t.miner.store.settings.letters.as_ref().unwrap().address.len(), 2000);
         let mut copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
         copy["rest"]["days"] = json!(vec![7; 300_000]);
         assert!(t.say(Command::Restore { copy: copy.clone() }).await.is_err());
