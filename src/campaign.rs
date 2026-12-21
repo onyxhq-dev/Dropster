@@ -446,7 +446,7 @@ impl TimedDrop {
     }
 
     pub fn take(&mut self) {
-        self.done += 1;
+        self.done = self.done.saturating_add(1);
         (self.claimed, self.claim_id) = (self.done >= self.times, None);
         if !self.claimed {
             self.minutes = 0;
@@ -458,11 +458,15 @@ impl TimedDrop {
     }
 
     fn later(&self) -> i64 {
-        i64::from(self.times.saturating_sub(self.done + 1)) * self.every
+        i64::from(self.times.saturating_sub(self.done.saturating_add(1))).saturating_mul(self.every)
     }
 
     pub fn image(&self) -> &str {
         self.rewards.first().map_or("", |r| r.image.as_str())
+    }
+
+    fn left(&self) -> u32 {
+        self.required.saturating_sub(self.minutes)
     }
 
     pub fn full(&self) -> bool {
@@ -496,28 +500,26 @@ impl Campaign {
     }
 
     pub fn closes(&self, now: i64) -> i64 {
-        self.ends_at - self.days(now)
+        self.ends_at - self.days(&self.chains(), now)
     }
 
-    fn days(&self, now: i64) -> i64 {
+    fn days(&self, chains: &Chains, now: i64) -> i64 {
         let mut open: Vec<&TimedDrop> = self.timed().filter(|d| !d.claimed && !d.skip && d.ready()).collect();
         open.sort_by_key(|d| !d.started());
-        let (mut next, mut last) = (0, 0);
+        let (mut next, mut last) = (0i64, 0);
         for drop in open {
-            let start = next + drop.later();
-            if now + start + i64::from(self.need(drop)) * 60 <= self.ends_at {
-                (next, last) = (start + drop.every, start);
+            let start = next.saturating_add(drop.later());
+            if now.saturating_add(start) + i64::from(whole(chains, drop)) * 60 <= self.ends_at {
+                (next, last) = (start.saturating_add(drop.every), start);
             }
         }
         last
     }
 
-    fn last(&self, drop: &TimedDrop, now: i64) -> i64 {
-        drop.ends_at - drop.later().max(self.days(now))
-    }
-
     pub fn waits(&self, now: i64) -> bool {
-        self.drops.iter().any(|d| (now + 1..UNKNOWN).contains(&d.opens) && self.earnable(d, d.opens))
+        let chains = self.chains();
+        let later = |d: &&TimedDrop| (now + 1..UNKNOWN).contains(&d.opens);
+        self.drops.iter().filter(later).any(|d| self.earnable(&chains, self.busy(d.opens), d, d.opens))
     }
 
     pub fn title(&self) -> String {
@@ -539,27 +541,54 @@ impl Campaign {
     }
 
     pub fn need(&self, drop: &TimedDrop) -> u32 {
-        self.chain(drop, self.drops.len())
+        whole(&self.chains(), drop)
     }
 
-    fn chain(&self, drop: &TimedDrop, depth: usize) -> u32 {
-        let before = self.drops.iter().filter(|d| depth > 0 && !d.claimed && drop.after.contains(&d.id));
-        drop.required.saturating_sub(drop.minutes) + before.map(|d| self.chain(d, depth - 1)).max().unwrap_or(0)
+    fn chains(&self) -> Chains<'_> {
+        let mut open: HashMap<&str, Vec<&TimedDrop>> = HashMap::new();
+        for drop in self.drops.iter().filter(|d| !d.claimed) {
+            open.entry(&drop.id).or_default().push(drop);
+        }
+        let of = |id: &str| open.get(id).into_iter().flatten().copied();
+        let mut chains: Chains = HashMap::new();
+        let mut path: Vec<&str> = open.keys().copied().collect();
+        while let Some(&id) = path.last() {
+            match chains.get(id) {
+                None => {
+                    chains.insert(id, None);
+                    let before = of(id).flat_map(|d| &d.after).map(String::as_str);
+                    path.extend(before.filter(|b| open.contains_key(b) && !chains.contains_key(b)));
+                }
+                Some(known) => {
+                    if known.is_none() {
+                        let longest = of(id).map(|d| whole(&chains, d)).max();
+                        chains.insert(id, Some(longest.unwrap_or(0)));
+                    }
+                    path.pop();
+                }
+            }
+        }
+        chains
     }
 
     pub fn watch(&mut self, target: &TimedDrop, minutes: u32, at: i64) -> Vec<String> {
-        let mut path = vec![target.id.clone()];
-        for n in 0..self.drops.len() {
-            let Some(drop) = path.get(n).and_then(|id| self.drops.iter().find(|d| d.id == *id)) else {
-                break;
-            };
-            let before =
-                self.drops.iter().filter(|d| !d.claimed && drop.after.contains(&d.id) && !path.contains(&d.id));
-            path.extend(before.map(|d| d.id.clone()).collect::<Vec<_>>());
+        let chains = self.chains();
+        let mut first: HashMap<&str, &TimedDrop> = HashMap::new();
+        for drop in &self.drops {
+            first.entry(&drop.id).or_insert(drop);
         }
-        let early = |d: &TimedDrop| self.need(d) - d.required.saturating_sub(d.minutes);
-        let early: HashMap<String, u32> = self.drops.iter().map(|d| (d.id.clone(), early(d))).collect();
-        let waits: Vec<String> = self.drops.iter().filter(|d| !d.claimed).map(|d| d.id.clone()).collect();
+        let mut path: HashSet<&str> = HashSet::from([target.id.as_str()]);
+        let mut ahead = vec![target.id.as_str()];
+        while let Some(id) = ahead.pop() {
+            for before in first.get(id).into_iter().flat_map(|d| &d.after) {
+                if chains.contains_key(before.as_str()) && path.insert(before) {
+                    ahead.push(before);
+                }
+            }
+        }
+        let path: HashSet<String> = path.into_iter().map(str::to_owned).collect();
+        let early: HashMap<String, u32> = self.drops.iter().map(|d| (d.id.clone(), before(&chains, d))).collect();
+        let waits: HashSet<String> = chains.into_keys().map(str::to_owned).collect();
         let mut done = Vec::new();
         for drop in self.drops.iter_mut().filter(|d| !d.claimed && d.required > 0) {
             let on_the_way = path.contains(&drop.id);
@@ -567,56 +596,87 @@ impl Campaign {
             if !on_the_way && (self.event || !open || drop.after.iter().any(|id| waits.contains(id))) {
                 continue;
             }
-            let gained = if on_the_way { minutes.saturating_sub(early[&drop.id]) } else { minutes };
-            drop.minutes = drop.required.min(drop.minutes + gained);
+            let early = early.get(&drop.id).copied().unwrap_or(0);
+            let gained = if on_the_way { minutes.saturating_sub(early) } else { minutes };
+            drop.minutes = drop.required.min(drop.minutes.saturating_add(gained));
             if drop.full() {
                 done.push(drop.id.clone());
                 drop.take();
-                drop.opens = at + drop.every;
+                drop.opens = at.saturating_add(drop.every);
             }
         }
         done
     }
 
     pub fn next(&self, now: i64) -> Option<&TimedDrop> {
-        self.drops.iter().filter(|d| self.earnable(d, now)).min_by_key(|d| self.need(d))
+        let chains = self.chains();
+        self.open(&chains, now).min_by_key(|d| whole(&chains, d))
     }
 
     pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
         other.first_end(now) < self.first_end(now) && self.can_wait(other, now)
     }
 
+    fn open<'a, 'b>(&'a self, chains: &'b Chains, now: i64) -> impl Iterator<Item = &'a TimedDrop> + 'b
+    where
+        'a: 'b,
+    {
+        let busy = self.busy(now);
+        self.drops.iter().filter(move |d| self.earnable(chains, busy, d, now))
+    }
+
+    fn lasts<'a, 'b>(&'a self, chains: &'b Chains, now: i64) -> impl Iterator<Item = (&'a TimedDrop, i64)> + 'b
+    where
+        'a: 'b,
+    {
+        let days = self.days(chains, now);
+        self.open(chains, now).map(move |d| (d, d.ends_at - d.later().max(days)))
+    }
+
     fn first_end(&self, now: i64) -> i64 {
-        self.drops.iter().filter(|d| self.earnable(d, now)).map(|d| self.last(d, now)).min().unwrap_or(i64::MAX)
+        self.lasts(&self.chains(), now).map(|(_, last)| last).min().unwrap_or(i64::MAX)
     }
 
     fn can_wait(&self, first: &Campaign, now: i64) -> bool {
-        let whole = first.drops.iter().filter(|d| first.earnable(d, now)).map(|d| first.need(d)).max();
-        let later = now + i64::from(whole.unwrap_or(0)) * 60;
-        let fits = |d: &TimedDrop| later + i64::from(self.need(d)) * 60 <= self.last(d, now);
-        self.drops.iter().filter(|d| self.earnable(d, now)).all(|d| self.earnable(d, later) && fits(d))
+        let (chains, other) = (self.chains(), first.chains());
+        let longest = first.open(&other, now).map(|d| whole(&other, d)).max();
+        let later = now + i64::from(longest.unwrap_or(0)) * 60;
+        let busy = self.busy(later);
+        let fits = |d: &TimedDrop, last: i64| later + i64::from(whole(&chains, d)) * 60 <= last;
+        self.lasts(&chains, now).all(|(d, last)| self.earnable(&chains, busy, d, later) && fits(d, last))
     }
 
     pub fn spare(&self, now: i64) -> i64 {
-        let open = self.drops.iter().filter(|d| self.earnable(d, now));
-        open.map(|d| (self.last(d, now) - now) / i64::from(self.need(d).max(1))).min().unwrap_or(i64::MAX)
+        let chains = self.chains();
+        let spare = |(d, last): (&TimedDrop, i64)| (last - now) / i64::from(whole(&chains, d).max(1));
+        self.lasts(&chains, now).map(spare).min().unwrap_or(i64::MAX)
     }
 
     fn busy(&self, now: i64) -> bool {
         self.event && self.timed().any(|d| d.started() && !d.claimed && d.ready() && (!d.skip || d.opens > now))
     }
 
-    fn earnable(&self, drop: &TimedDrop, now: i64) -> bool {
+    fn earnable(&self, chains: &Chains, busy: bool, drop: &TimedDrop, now: i64) -> bool {
         !drop.claimed
-            && (drop.started() || !self.busy(now))
+            && (drop.started() || !busy)
             && !drop.skip
             && drop.minutes < drop.required
             && !drop.needs_sub
             && drop.starts_at.max(drop.opens) <= now
             && drop.ready()
-            && now + i64::from(self.need(drop)) * 60 <= drop.closes()
+            && now + i64::from(whole(chains, drop)) * 60 <= drop.closes()
             && (self.linked != Some(false) || self.event || drop.free())
     }
+}
+
+type Chains<'a> = HashMap<&'a str, Option<u32>>;
+
+fn before(chains: &Chains, drop: &TimedDrop) -> u32 {
+    drop.after.iter().filter_map(|id| chains.get(id.as_str()).copied().flatten()).max().unwrap_or(0)
+}
+
+fn whole(chains: &Chains, drop: &TimedDrop) -> u32 {
+    drop.left().saturating_add(before(chains, drop))
 }
 
 pub const CLAIM_TIME: i64 = 24 * 60 * 60;
@@ -643,7 +703,7 @@ pub fn claimable(inventory: &Inventory, now: i64) -> Vec<Claim> {
             Some(Claim {
                 claim_id: d.claim_id.clone()?,
                 key: d.key(),
-                day: (d.done + 1 < d.times).then_some((d.done + 1, d.times)),
+                day: (d.done < d.times.saturating_sub(1)).then(|| (d.done + 1, d.times)),
                 name: d.name.clone(),
                 game: c.game.name.clone(),
                 image: d.image().to_owned(),
@@ -871,5 +931,54 @@ pub(crate) mod tests {
         ] {
             assert_eq!(picture(Some(other.into())), "");
         }
+    }
+
+    fn chained(drops: usize) -> Campaign {
+        let mut c = named(&parse_list(LIST).unwrap(), "DbD: Terrifier").clone();
+        let first = c.drops[0].clone();
+        c.drops = (0..drops).map(|n| TimedDrop { id: format!("d{n}"), required: 10, ..first.clone() }).collect();
+        c
+    }
+    #[test]
+    fn many_drops_that_wait_for_all_earlier_ones_are_counted_at_once() {
+        let mut c = chained(300);
+        for n in 0..300 {
+            c.drops[n].after = (0..n).map(|m| format!("d{m}")).collect();
+        }
+        assert_eq!((c.need(&c.drops[0]), c.need(&c.drops[7]), c.need(&c.drops[299])), (10, 80, 3000));
+        assert_eq!(c.next(*NOW).unwrap().id, "d0");
+        c.drops[298].claimed = true;
+        c.drops[3].minutes = 4;
+        assert_eq!(c.need(&c.drops[299]), 2986);
+        let last = c.drops[299].clone();
+        assert_eq!(c.watch(&last, 2986, *NOW).len(), 299);
+    }
+    #[test]
+    fn drops_that_wait_for_each_other_do_not_hold_the_program() {
+        let mut c = chained(80);
+        for n in 0..80 {
+            c.drops[n].after = (0..80).map(|m| format!("d{m}")).collect();
+        }
+        assert!(c.drops.iter().all(|d| (10..=810).contains(&c.need(d))));
+        let first = c.drops[0].clone();
+        c.watch(&first, 5, *NOW);
+        assert!(c.next(*NOW).is_some() && c.spare(*NOW) > 0 && !c.waits(*NOW));
+    }
+    #[test]
+    fn huge_minutes_do_not_wrap() {
+        let mut c = chained(3);
+        for n in 0..3 {
+            (c.drops[n].required, c.drops[n].after) = (u32::MAX - 5, (0..n).map(|m| format!("d{m}")).collect());
+        }
+        assert_eq!(c.need(&c.drops[2]), u32::MAX);
+        c.drops[0].minutes = 7;
+        let first = c.drops[0].clone();
+        assert_eq!(c.watch(&first, u32::MAX, *NOW), ["d0"]);
+        assert_eq!(c.drops[0].minutes, u32::MAX - 5);
+        (c.drops[0].done, c.drops[0].times, c.drops[0].claim_id) = (u32::MAX, u32::MAX, Some("x".into()));
+        c.drops[0].take();
+        assert_eq!((c.drops[0].done, c.drops[0].closes()), (u32::MAX, c.drops[0].ends_at));
+        let i = Inventory { campaigns: vec![c], awards: HashMap::new() };
+        assert!(claimable(&i, *NOW).is_empty());
     }
 }
