@@ -12,11 +12,13 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+hyper-util = { version = "0.1", default-features = false, features = ["http1", "server", "service", "tokio"] }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "form"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "time", "sync", "net", "signal"] }
+tower-service = "0.3"
 
 [profile.release]
 opt-level = "z"

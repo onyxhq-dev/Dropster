@@ -5,7 +5,7 @@ use dropster::crew::Crew;
 use dropster::error::{Error, Result};
 use dropster::http::Http;
 use dropster::vault::Vault;
-use dropster::web::{Web, router};
+use dropster::web::{SLOW, Web, router, serve};
 use tokio::net::TcpListener;
 
 #[tokio::main(flavor = "current_thread")]
@@ -31,7 +31,7 @@ async fn run(port: u16) -> Result<()> {
     let vault = Vault::open(&dir, std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned()).as_deref());
     let crew = Crew::new(Http::new(), vault);
     let closed = crew.vault.closed.clone();
-    let (router, mode) = router(Web { password, crew: crew.clone() })?;
+    let (router, mode) = router(Web { password, crew: crew.clone(), slow: SLOW })?;
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
@@ -56,7 +56,7 @@ async fn run(port: u16) -> Result<()> {
         crew.start()?;
     }
     tokio::select! {
-        done = axum::serve(listener, router) => Ok(done?),
+        done = serve(listener, router, SLOW) => Ok(done?),
         () = stopped() => Ok(()),
     }
 }

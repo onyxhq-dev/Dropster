@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aws_lc_rs::{constant_time, hmac};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Part, RawQuery, Request as HttpRequest, State};
+use axum::extract::{ConnectInfo, Path as Part, RawQuery, Request as HttpRequest, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -14,10 +16,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::unfold;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::spawn_blocking;
+use tokio::time::{sleep, timeout};
+use tower_service::Service;
 
 use crate::campaign::now;
 use crate::crew::Crew;
@@ -33,7 +41,15 @@ const KEY: &str = "config/session.key";
 const FREE_TRIES: u32 = 5;
 const WAIT: i64 = 30;
 const MAX_BODY: usize = 1024 * 1024;
+const MAX_OPEN: usize = 4 * 1024;
+const MAX_HEAD: usize = 64 * 1024;
+const GONE: [std::io::ErrorKind; 3] =
+    [std::io::ErrorKind::ConnectionAborted, std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::ConnectionRefused];
 const SILENCE: i64 = 10 * 60;
+pub const SLOW: Duration = Duration::from_secs(30);
+const PLACES: usize = 256;
+const SHARE: usize = 64;
+const WAITING: usize = 64;
 const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
 const FAR: &str = "Without a password this address does not open, because strangers or other websites could use it";
@@ -61,6 +77,7 @@ const PAGES: [&str; 7] =
 pub struct Web {
     pub password: Option<String>,
     pub crew: Arc<Crew>,
+    pub slow: Duration,
 }
 
 struct App {
@@ -352,8 +369,59 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
         let answer = move || async move { ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep)], body) };
         router = router.route(path, get(answer));
     }
-    let router = router.layer(DefaultBodyLimit::max(MAX_BODY)).layer(from_fn(guard)).with_state(app);
+    let router = router.layer(from_fn(guard)).with_state(app);
     Ok((router.into_make_service_with_connect_info(), mode))
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    mut make: IntoMakeServiceWithConnectInfo<Router, SocketAddr>,
+    slow: Duration,
+) -> std::io::Result<()> {
+    let (places, callers) = (Arc::new(Semaphore::new(PLACES)), Arc::new(Mutex::new(HashMap::new())));
+    let mut builder = Builder::new(TokioExecutor::new()).http1_only();
+    builder.http1().timer(TokioTimer::new()).header_read_timeout(slow).max_buf_size(MAX_HEAD);
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(caller) => caller,
+            Err(e) if GONE.contains(&e.kind()) => continue,
+            Err(_) => {
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let own = peer.ip() == Ipv4Addr::LOCALHOST;
+        let taken = move |callers: &Mutex<HashMap<IpAddr, usize>>, by: isize| {
+            let mut callers = callers.lock().expect("never held while something fails");
+            let open = callers.entry(peer.ip()).or_default();
+            *open = open.saturating_add_signed(by);
+            let mine = *open;
+            callers.retain(|_, open| *open > 0);
+            let others: usize =
+                callers.iter().filter(|(ip, _)| **ip != Ipv4Addr::LOCALHOST).map(|(_, open)| open).sum();
+            mine > SHARE || !own && others > PLACES + WAITING
+        };
+        if taken(&callers, 1) {
+            taken(&callers, -1);
+            continue;
+        }
+        let service = TowerToHyperService::new(make.call(peer).await.unwrap_or_else(|never| match never {}));
+        let (builder, callers, places) = (builder.clone(), callers.clone(), places.clone());
+        tokio::spawn(async move {
+            let _place = if own { None } else { places.acquire_owned().await.ok() };
+            let _ = builder.serve_connection(TokioIo::new(stream), service).await;
+            taken(&callers, -1);
+        });
+    }
+}
+
+async fn whole(app: &App, request: HttpRequest, most: usize) -> std::result::Result<HttpRequest, Response> {
+    let (head, body) = request.into_parts();
+    match timeout(app.web.slow, to_bytes(body, most)).await {
+        Ok(Ok(body)) => Ok(HttpRequest::from_parts(head, Body::from(body))),
+        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT.into_response()),
+    }
 }
 
 fn from_another_site(request: &HttpRequest) -> bool {
@@ -381,7 +449,10 @@ async fn guard(request: HttpRequest, next: Next) -> Response {
 
 async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) -> Response {
     if app.signed_in(&request) {
-        next.run(request).await
+        match whole(&app, request, MAX_BODY).await {
+            Ok(request) => next.run(request).await,
+            Err(answer) => answer,
+        }
     } else if app.refused(&request) {
         (StatusCode::FORBIDDEN, FAR).into_response()
     } else {
@@ -390,7 +461,13 @@ async fn only_signed_in(State(app): Shared, request: HttpRequest, next: Next) ->
 }
 
 async fn only_near(State(app): Shared, request: HttpRequest, next: Next) -> Response {
-    if app.refused(&request) { (StatusCode::FORBIDDEN, FAR).into_response() } else { next.run(request).await }
+    if app.refused(&request) {
+        return (StatusCode::FORBIDDEN, FAR).into_response();
+    }
+    match whole(&app, request, MAX_OPEN).await {
+        Ok(request) => next.run(request).await,
+        Err(answer) => answer,
+    }
 }
 
 async fn hello(State(app): Shared, request: HttpRequest) -> Json<Value> {
@@ -535,7 +612,8 @@ mod tests {
     use reqwest::{Client, RequestBuilder, Response};
     use std::path::Path;
     use std::sync::atomic::{AtomicI64, Ordering};
-    use tokio::net::TcpListener;
+    use std::time::Instant;
+    use tokio::net::{TcpSocket, TcpStream};
     use tokio::sync::{mpsc, watch};
 
     struct Page {
@@ -569,14 +647,22 @@ mod tests {
     }
 
     async fn page_on(http: Http, vault: Arc<Vault>, password: Option<&str>) -> Page {
+        page_for(http, vault, password, SLOW).await
+    }
+
+    async fn hasty_page(password: Option<&str>) -> Page {
+        page_for(Http::new(), Vault::open(&temp_dir(), None), password, Duration::from_secs(1)).await
+    }
+
+    async fn page_for(http: Http, vault: Arc<Vault>, password: Option<&str>, slow: Duration) -> Page {
         let (crew, first) = (Crew::new(http, vault), seat(""));
         let (state, beat) = (first.state.clone(), first.beat.clone());
         crew.put(1, first);
-        let web = Web { password: password.map(Into::into), crew: crew.clone() };
+        let web = Web { password: password.map(Into::into), crew: crew.clone(), slow };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
         let router = router(web).unwrap().0;
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        tokio::spawn(serve(listener, router, slow));
         Page { at, client: Client::new(), crew, state, beat }
     }
 
@@ -612,6 +698,27 @@ mod tests {
         let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_owned();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
         cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn raw(p: &Page, from: &str, text: &str) -> TcpStream {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
+        let stream = socket.connect(p.at["http://".len()..].parse().unwrap()).await.unwrap();
+        assert_eq!(stream.try_write(text.as_bytes()).unwrap(), text.len());
+        stream
+    }
+
+    async fn all_of(stream: &TcpStream) -> String {
+        let (mut all, mut part) = (vec![], [0; 4096]);
+        while stream.readable().await.is_ok() {
+            match stream.try_read(&mut part) {
+                Ok(0) => break,
+                Ok(n) => all.extend(&part[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&all).into_owned()
     }
 
     async fn said(answer: Response) -> (u16, String) {
@@ -1460,6 +1567,105 @@ mod tests {
         );
         let gone = p.get(&format!("/api/widget/2?key={key}")).send().await.unwrap().text().await.unwrap();
         assert!(!gone.contains("Rust") && !gone.contains("Skin"), "{gone}");
+    }
+
+    #[tokio::test]
+    async fn before_the_password_only_a_small_body_is_read() {
+        let p = page(&temp_dir(), Some("one")).await;
+        assert_eq!(p.open(&"a".repeat(8 * 1024)).await.status(), 413);
+        assert_eq!(p.open(&"a".repeat(1024)).await.status(), 403);
+        assert_eq!(p.open("one").await.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_not_finished_is_closed() {
+        let p = hasty_page(Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let post = |path: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nhost: x\r\ncookie: {cookie}\r\ncontent-length: 100\r\n\r\n{{\"password\":\""
+            )
+        };
+        let starts = [
+            (String::new(), ""),
+            ("GET / HTTP/1.1\r\nho".into(), ""),
+            ("GET /health HTTP/1.1\r\nhost: x\r\n\r\n".into(), "HTTP/1.1 200"),
+            (post("/api/open"), "HTTP/1.1 408"),
+            (post("/api/command/1"), "HTTP/1.1 408"),
+        ];
+        for (start, answer) in starts {
+            let (stream, from) = (raw(&p, "127.0.0.1", &start).await, Instant::now());
+            let drip = async {
+                loop {
+                    sleep(Duration::from_millis(200)).await;
+                    let _ = stream.try_write(b"a");
+                }
+            };
+            let all = tokio::select! {
+                all = timeout(Duration::from_secs(10), all_of(&stream)) => all.expect(&start),
+                () = drip => unreachable!(),
+            };
+            assert!(all.starts_with(answer), "{start}: {all}");
+            assert!(from.elapsed() >= Duration::from_millis(900), "{start}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_stream_stays_longer_than_a_request_may_take() {
+        let p = hasty_page(Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let mut stream = p.get("/api/state/1").header("cookie", &cookie).send().await.unwrap();
+        assert!(stream.chunk().await.unwrap().unwrap().starts_with(b"event: people"));
+        sleep(Duration::from_millis(2500)).await;
+        p.state.send_replace("{\"n\":1}".into());
+        assert_eq!(&stream.chunk().await.unwrap().unwrap()[..], b"data: {\"n\":1}\n\n");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_takes_long_is_still_answered() {
+        let p = hasty_page(Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let (requests, mut inbox) = mpsc::channel::<Request>(8);
+        let task = tokio::spawn(async move {
+            while let Some(r) = inbox.recv().await {
+                sleep(Duration::from_millis(2500)).await;
+                let _ = r.reply.send(Ok("late".into()));
+            }
+        });
+        let state = watch::channel(String::new()).0;
+        p.crew.put(2, Seat { state, requests, beat: Arc::new(AtomicI64::new(now())), task });
+        let answer = p.post("/api/command/2", GAMES).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(said(answer).await, (200, "late".into()));
+    }
+
+    #[tokio::test]
+    async fn one_visitor_gets_a_share_of_the_places_and_others_wait_for_a_free_one() {
+        let p = page(&temp_dir(), Some("one")).await;
+        let health = "GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n";
+        let brief = Duration::from_millis(500);
+        let mut held = vec![];
+        for _ in 0..SHARE {
+            held.push(raw(&p, "127.0.0.2", "").await);
+        }
+        let over = raw(&p, "127.0.0.2", health).await;
+        assert_eq!(timeout(Duration::from_secs(5), all_of(&over)).await.unwrap(), "");
+        assert!(all_of(&raw(&p, "127.0.0.1", health).await).await.starts_with("HTTP/1.1 200"));
+        for from in ["127.0.0.3", "127.0.0.4", "127.0.0.5"] {
+            for _ in 0..SHARE {
+                held.push(raw(&p, from, "").await);
+            }
+        }
+        assert_eq!(held.len(), PLACES);
+        let waiting = raw(&p, "127.0.0.6", health).await;
+        assert!(timeout(brief, all_of(&waiting)).await.is_err());
+        for _ in 1..WAITING {
+            held.push(raw(&p, "127.0.0.6", "").await);
+        }
+        let over = raw(&p, "127.0.0.7", health).await;
+        assert_eq!(timeout(Duration::from_secs(5), all_of(&over)).await.unwrap(), "");
+        assert!(all_of(&raw(&p, "127.0.0.1", health).await).await.starts_with("HTTP/1.1 200"));
+        held.swap_remove(0);
+        assert!(timeout(Duration::from_secs(5), all_of(&waiting)).await.unwrap().starts_with("HTTP/1.1 200"));
     }
 
     #[tokio::test]
