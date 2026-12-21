@@ -476,7 +476,10 @@ mod tests {
         let mut store = open(&dir).unwrap();
         let (skip, letters) = (&store.settings.skip, store.settings.letters.as_ref().unwrap());
         assert_eq!((skip.len(), skip.contains_key("c199"), skip.contains_key("c200")), (500, false, true));
-        assert_eq!((letters.about.len(), letters.lang.as_str(), letters.address.as_str()), (3, "", "https://ntfy.sh/t"));
+        assert_eq!(
+            (letters.about.len(), letters.lang.as_str(), letters.address.as_str()),
+            (3, "", "https://ntfy.sh/t")
+        );
         assert!(std::fs::metadata(dir.join("config/settings.json")).unwrap().len() < 20_000);
         store.settings.skip = (0..499).map(|n| (format!("c{n}"), 5)).collect();
         store.settings.letters.as_mut().unwrap().lang = "de".into();
@@ -496,7 +499,11 @@ mod tests {
         store.note_claim(1, name, name, "");
         for event in &store.activity {
             assert!(!event.text.chars().any(|c| c.is_control() || c == '\u{2028}'), "{:?}", event.text);
-            assert!(event.text.contains("Rust 2027-01-15T00:00:00Z Signed out of Twitch  ]0;TITLE"), "{:?}", event.text);
+            assert!(
+                event.text.contains("Rust 2027-01-15T00:00:00Z Signed out of Twitch  ]0;TITLE"),
+                "{:?}",
+                event.text
+            );
         }
         let long = format!("Twitch refused: {}", "\u{e9}\u{1f600}".repeat(100_000));
         store.note(10, Kind::Problem, &long);

@@ -2726,7 +2726,8 @@ mod tests {
         copy["rest"]["days"] = json!(vec![7; 300_000]);
         assert!(t.say(Command::Restore { copy: copy.clone() }).await.is_err());
         copy["rest"]["days"] = json!([3, 3]);
-        copy["skip"] = (0..20_000).map(|n| (format!("c{n}"), json!(i64::MAX))).collect::<serde_json::Map<_, _>>().into();
+        copy["skip"] =
+            (0..20_000).map(|n| (format!("c{n}"), json!(i64::MAX))).collect::<serde_json::Map<_, _>>().into();
         t.say(Command::Restore { copy }).await.unwrap();
         assert_eq!((t.miner.store.settings.skip.len(), &t.state()["rest"]["days"]), (500, &json!([3])));
         t.miner.store.settings.skip = (0..500).map(|n| (format!("c{n}"), START + n)).collect();

@@ -14,6 +14,7 @@ const WORDS: [(&str, &str); 3] = [
 ];
 
 const LANG: usize = 8;
+const MARKUP: &str = "\\[]()*_~`|<>#";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,11 +50,13 @@ impl Letters {
         let host = self.host().ok_or_else(|| Error::User("This is not a web address".into()))?;
         let discord = ["discord.com", "discordapp.com"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
         let http = http.strict();
+        let plain: String =
+            text.chars().flat_map(|c| MARKUP.contains(c).then_some('\\').into_iter().chain([c])).collect();
         let answer = http.send(|c| {
             let request = c.post(&self.address).header("user-agent", "rust-client");
             if discord {
                 let picture = (!image.is_empty()).then(|| json!({ "url": image }));
-                let body = json!({"embeds": [{"description": text, "thumbnail": picture}]}).to_string();
+                let body = json!({"embeds": [{"description": plain, "thumbnail": picture}]}).to_string();
                 return request.header("content-type", "application/json").body(body);
             }
             let request = request.header("title", "Dropster").body(text.to_owned());
@@ -156,6 +159,37 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
         assert!(send(307).await.is_ok() && send(308).await.is_ok());
         assert_eq!(*seen.lock().unwrap(), ["POST false", "POST false"]);
+    }
+
+    #[tokio::test]
+    async fn discord_shows_names_from_outside_as_plain_text() {
+        use axum::{Router, body::Bytes};
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (http, log) = (Http::fake(listener.local_addr().unwrap()), seen.clone());
+        let app = Router::new().fallback(move |body: Bytes| async move {
+            log.lock().unwrap().push(String::from_utf8(body.to_vec()).unwrap());
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let name = "[Claim here](https://evil.example/x) **b** __c__ ~~d~~ `e` ||f|| <@1>\n# g\n> h \\";
+        let text = format!("someone: Started for Rust: {name}");
+        for address in ["https://discord.com/api/webhooks/1/abc", "https://ptb.discordapp.com/api/webhooks/1/abc"] {
+            let letters = Letters { address: address.into(), about: vec![], lang: "en".into() };
+            letters.send(&http, &text, "https://example.com/x.png").await.unwrap();
+            letters.send(&http, "Claimed Skin (Rust)", "").await.unwrap();
+            let sent: Vec<serde_json::Value> =
+                seen.lock().unwrap().drain(..).map(|b| serde_json::from_str(&b).unwrap()).collect();
+            assert_eq!(
+                sent[0]["embeds"][0]["description"],
+                "someone: Started for Rust: \\[Claim here\\]\\(https://evil.example/x\\) \\*\\*b\\*\\* \\_\\_c\\_\\_ \\~\\~d\\~\\~ \\`e\\` \\|\\|f\\|\\| \\<@1\\>\n\\# g\n\\> h \\\\"
+            );
+            assert_eq!(sent[0]["embeds"][0]["thumbnail"]["url"], "https://example.com/x.png");
+            assert_eq!(sent[1]["embeds"][0]["description"], "Claimed Skin \\(Rust\\)");
+        }
+        let letters = Letters { address: "https://ntfy.sh/topic".into(), about: vec![], lang: "en".into() };
+        letters.send(&http, &text, "").await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), [text]);
     }
 
     #[test]
