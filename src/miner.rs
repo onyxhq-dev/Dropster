@@ -234,6 +234,7 @@ pub struct Miner {
     questions: usize,
     charged: usize,
     wary: i64,
+    doubted: HashSet<String>,
     calls: Option<mpsc::Receiver<Request>>,
     choose: Job,
     poll: Job,
@@ -302,6 +303,7 @@ impl Miner {
             questions: 0,
             charged: 0,
             wary: 0,
+            doubted: HashSet::new(),
             calls: None,
             choose: Job::default(),
             poll: Job::default(),
@@ -999,7 +1001,7 @@ impl Miner {
         });
         if self.wary > now {
             let named = self.named();
-            order.sort_by_key(|c| !named.contains(&c.id));
+            order.sort_by_key(|c| self.doubted.contains(&c.id).then(|| !named.contains(&c.id)));
         }
         order.sort_by_key(|c| !self.by_hand(&c.id));
         order
@@ -1009,6 +1011,9 @@ impl Miner {
         let (never, started) = (i64::MAX, Instant::now());
         let later = |started: Instant| now + LOOK_AGAIN + started.elapsed().as_secs() as i64;
         self.quiet.clear();
+        if self.wary <= now {
+            self.doubted.clear();
+        }
         let mut directory = HashMap::new();
         let order: Vec<String> = self.order(now).into_iter().map(|c| c.id.clone()).collect();
         let named = self.named();
@@ -1018,7 +1023,7 @@ impl Miner {
             let listed: HashSet<&String> = order.iter().collect();
             self.asked.retain(|id| listed.contains(id) && !again.contains(id) && !named.contains(id));
         }
-        let mut cut = false;
+        let (mut cut, mut spare) = (false, None);
         for (place, id) in order.iter().enumerate() {
             let mode = self.chosen_by(id);
             if let Some(current) = self.current.as_mut().filter(|c| c.campaign == *id) {
@@ -1048,25 +1053,58 @@ impl Miner {
             let before = self.questions;
             let guesses = if free { MOST_ASKED } else { GUESSES };
             let found = self.find_channel(now, &campaign, &mut directory, guesses).await;
+            let sure = match &found {
+                Ok(Some((login, _))) => self.offered(now, &campaign, login).await,
+                _ => Ok(true),
+            };
             if !free {
                 self.charged += self.questions - before;
             }
             if let Some((login, place)) = found? {
-                let over = |p: &String| *p != campaign.id && self.campaign(p).is_some_and(|c| !c.waits(now));
-                if self.store.settings.pick.as_ref().is_some_and(over) {
-                    self.store.settings.pick = None;
-                    self.store.save()?;
+                if sure? {
+                    self.begin(now, &campaign, login, place)?;
+                    self.end_round(cut);
+                    return Ok(never);
                 }
-                self.start(now, &campaign, login, place);
-                self.end_round(cut);
-                return Ok(never);
+                spare.get_or_insert((campaign, login, place));
+                continue;
             }
             self.asked.insert(id.clone());
             self.quiet.insert(campaign.id);
         }
         self.end_round(cut);
+        if let Some((campaign, login, place)) = spare {
+            self.begin(now, &campaign, login, place)?;
+            return Ok(never);
+        }
         self.current = None;
         Ok(later(started))
+    }
+
+    async fn offered(&mut self, now: i64, campaign: &Campaign, login: &str) -> Result<bool> {
+        let sure = self.wary <= now || campaign.event || self.by_hand(&campaign.id);
+        let Some(twitch) = self.twitch.clone().filter(|_| !sure && !self.doubted.contains(&campaign.id)) else {
+            return Ok(true);
+        };
+        self.questions += 1;
+        match twitch.links(&[login.to_owned()]).await {
+            Ok(here) if here.contains_key(&campaign.id) => Ok(true),
+            Err(Error::Login) => Err(Error::Login),
+            _ => {
+                self.doubted.insert(campaign.id.clone());
+                Ok(false)
+            }
+        }
+    }
+
+    fn begin(&mut self, now: i64, campaign: &Campaign, login: String, place: String) -> Result<()> {
+        let over = |p: &String| *p != campaign.id && self.campaign(p).is_some_and(|c| !c.waits(now));
+        if self.store.settings.pick.as_ref().is_some_and(over) {
+            self.store.settings.pick = None;
+            self.store.save()?;
+        }
+        self.start(now, campaign, login, place);
+        Ok(())
     }
 
     fn end_round(&mut self, cut: bool) {
@@ -1354,9 +1392,7 @@ impl Miner {
         let enough = attempt.tried.len() >= TRIES;
         self.avoid.retain(|_, until| *until > now);
         self.avoid.insert(current.channel, now + ASIDE);
-        if !self.named().contains(&current.campaign) {
-            self.wary = now + ASIDE;
-        }
+        self.wary = now + ASIDE;
         if enough && let Some(campaign) = self.campaign(&current.campaign).cloned() {
             self.set_aside(now, &campaign);
         }
@@ -4535,5 +4571,60 @@ mod tests {
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
         assert_eq!(drops, MOST_STEPS);
+    }
+
+    #[tokio::test]
+    async fn list_entries_that_copy_the_ids_of_real_campaigns_cost_one_short_trip_an_hour_at_most() {
+        for copies in [20, 40] {
+            let mut world = World::new(START);
+            world.campaign("rust", "Rust", 72, &[("r1", 240)]);
+            world.channel("rust_one", "Rust");
+            for n in 0..copies {
+                let real = world.campaign(&format!("real{n}"), &format!("Game{n}"), 71, &[(&format!("g{n}"), 60)]);
+                let names = [format!("ok{n}")].into_iter().chain((0..8).map(|m| format!("big{m}")));
+                (real.linked, real.lie) = (false, Some(("Chess".into(), names.collect())));
+                world.channel(&format!("ok{n}"), &format!("Game{n}"));
+            }
+            for m in 0..8 {
+                world.channel(&format!("big{m}"), "Chess");
+            }
+            let mut t = automatic(world).await;
+            t.run(4 * HOUR + 45 * MINUTE).await;
+            assert!(t.world(|w| w.claimed.contains("r1")), "{copies} {:?}", t.world(|w| w.minutes.get("r1").copied()));
+            assert!(t.noted("No progress on big") > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_channel_that_did_not_count_the_next_one_is_watched_at_once_whatever_twitch_says_about_it() {
+        for trouble in ["", "fails", "names nothing"] {
+            let mut world = two_games();
+            world.campaign("other", "Chess", 48, &[("c1", 600)]);
+            world.live("rust_one").credits = Some("other".into());
+            (world.links_status, world.nameless) =
+                (if trouble == "fails" { 503 } else { 200 }, trouble == "names nothing");
+            let mut t = Test::new(world, &["Rust", "Tarkov"]).await;
+            t.run(12 * MINUTE).await;
+            let at = |text: &str| t.miner.store.activity.iter().find(|e| e.text.contains(text)).map(|e| e.at);
+            assert_eq!(at("No progress on rust_one"), at("Watching rust_two"), "{trouble}");
+            assert_eq!(t.watching(), "rust_two", "{trouble}");
+            t.run(HOUR).await;
+            assert_eq!((t.noted("No progress on"), t.noted("Watching rust_two")), (1, 1), "{trouble}");
+            assert_eq!(t.world(|w| w.claimed.len()), 3, "{trouble}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_campaign_twitch_confirms_on_its_channel_keeps_its_place_after_another_channel_did_not_count() {
+        let mut world = two_games();
+        world.campaign("chess", "Chess", 48, &[("c1", 30)]);
+        world.channel("chess_one", "Chess").credits = Some("nothing".into());
+        world.unlisted = true;
+        world.minutes.insert("r1".into(), 1);
+        let mut t = Test::new(world, &["Chess", "Tarkov", "Rust"]).await;
+        t.run(9 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.miner.named()), ("chess_one", HashSet::from(["rust".to_owned()])));
+        t.run(3 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("No progress on chess_one")), ("tarkov_one", 1));
     }
 }

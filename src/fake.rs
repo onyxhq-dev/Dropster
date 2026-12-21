@@ -34,6 +34,7 @@ pub struct Campaign {
     pub badges: bool,
     pub chained: bool,
     pub made_up: bool,
+    pub lie: Option<(String, Vec<String>)>,
     pub allowed: Vec<String>,
     pub drops: Vec<(String, u32)>,
 }
@@ -98,6 +99,7 @@ pub struct World {
     pub claim_error: bool,
     pub links_status: u16,
     pub links_error: &'static str,
+    pub nameless: bool,
     pub stale_list: bool,
     pub unlisted: bool,
     pub directory_error: &'static str,
@@ -162,6 +164,7 @@ impl World {
             badges: false,
             chained: false,
             made_up: false,
+            lie: None,
             allowed: Vec::new(),
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
@@ -274,6 +277,12 @@ impl World {
     }
 
     fn raw(&self, c: &Campaign, mine: bool) -> Value {
+        let mut shown = c.clone();
+        if let (false, Some((game, allowed))) = (mine, &c.lie) {
+            (shown.game, shown.allowed, shown.badges, shown.ends) =
+                (game.clone(), allowed.clone(), true, c.ends - 3600);
+        }
+        let (lies, c) = (shown.game != c.game, &shown);
         let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
         let drops: Vec<Value> = c
             .drops
@@ -307,7 +316,7 @@ impl World {
             "timeBasedDrops": drops,
             "liveChannels": (0..self.stale).map(|n| json!({"id": n.to_string(), "login": format!("stale{n}"), "viewers": 5000,
                 "gameId": format!("id-{}", c.game), "dropsEnabled": true}))
-                .chain(self.channels.iter().filter(|l| !self.unlisted && (l.on || self.stale_list) && l.game == c.game).map(|l| json!({"id": format!("ch-{}", l.login),
+                .chain(self.channels.iter().filter(|l| !self.unlisted && !lies && (l.on || self.stale_list) && l.game == c.game).map(|l| json!({"id": format!("ch-{}", l.login),
                     "login": l.login, "viewers": 1, "gameId": format!("id-{}", c.game), "dropsEnabled": true})))
                 .collect::<Vec<_>>(),
         });
@@ -413,7 +422,7 @@ impl World {
             "Links" => {
                 let offers = |login: &Value| {
                     let live = self.channels.iter().find(|c| c.on && *login == c.login.as_str())?;
-                    let here = self.campaigns.iter().filter(|c| c.game == live.game && !c.made_up);
+                    let here = self.campaigns.iter().filter(|c| c.game == live.game && !c.made_up && !self.nameless);
                     Some(
                         here.map(|c| json!({"id": c.id, "self": {"isAccountConnected": c.linked}})).collect::<Vec<_>>(),
                     )
