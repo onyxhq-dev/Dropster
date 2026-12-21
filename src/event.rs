@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 use crate::campaign::{
-    CLAIM_TIME, Campaign, Game, Inventory, MOST_DROPS, MOST_MINUTES, Reward, TimedDrop, Worn, label, picture, seconds,
-    site,
+    CLAIM_TIME, Campaign, Game, Inventory, LONGEST_NAME, MOST_DROPS, MOST_MINUTES, Reward, TimedDrop, Worn, label,
+    picture, seconds, site,
 };
 use crate::error::{Error, Result};
 
@@ -127,7 +127,8 @@ struct RawWindow {
 
 impl RawPlace {
     fn read(self) -> Game {
-        Game { id: self.id, name: label(&self.name), slug: self.slug, cover: String::new() }
+        let slug = Some(self.slug).filter(|slug| slug.len() <= LONGEST_NAME).unwrap_or_default();
+        Game { id: self.id, name: label(&self.name), slug, cover: String::new() }
     }
 }
 

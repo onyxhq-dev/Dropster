@@ -11,10 +11,11 @@ use tokio::sync::OnceCell;
 use tokio::time::sleep;
 
 use crate::account::{Account, TV, identity, new_device_id};
-use crate::campaign::{Campaign, Channel, Inventory, now, parse_inventory, parse_list, picture, seconds, site};
+use crate::campaign::{Campaign, Channel, Inventory, label, now, parse_inventory, parse_list, picture, seconds, site};
 use crate::error::{Error, Result};
 use crate::event::parse_events;
 use crate::http::{Answer, Http};
+use crate::miner::is_login;
 use crate::vault::write_file;
 
 struct Op(&'static str, &'static str);
@@ -349,7 +350,7 @@ fn read_found(user: &Value) -> Option<Found> {
     let login = user["login"].as_str()?;
     Some(Found {
         login: login.to_owned(),
-        name: user["displayName"].as_str().unwrap_or(login).to_owned(),
+        name: label(user["displayName"].as_str().unwrap_or(login)),
         image: picture(user["profileImageURL"].as_str().map(str::to_owned)),
         followers: user["followers"]["totalCount"].as_u64().unwrap_or(0),
         live: user["stream"].is_object(),
@@ -365,7 +366,7 @@ fn read_code(node: &Value) -> Option<Voucher> {
     let links = node["actions"].as_array();
     Some(Voucher {
         at: node["createdAt"].as_str().and_then(seconds)?,
-        name: name.to_owned(),
+        name: label(name),
         code: code.to_owned(),
         image: picture(node["thumbnailURL"].as_str().map(str::to_owned)),
         game: String::new(),
@@ -388,7 +389,7 @@ fn read_channels(answer: &Value) -> Vec<Channel> {
         let owner = &edge["node"]["broadcaster"];
         Some(Channel {
             id: owner["id"].as_str()?.to_owned(),
-            login: owner["login"].as_str()?.to_owned(),
+            login: owner["login"].as_str().filter(|login| is_login(login))?.to_owned(),
             viewers: edge["node"]["viewersCount"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
         })
     };
@@ -861,5 +862,19 @@ mod tests {
         assert!(list.fetch(&http, now + 60, &mut seen).await.is_err());
         assert_eq!(list.fetch(&http, now + 2 * 3600, &mut seen).await.unwrap().unwrap()[0].live.len(), live);
         assert!(live > 0);
+    }
+
+    #[test]
+    fn names_that_twitch_sends_are_cut_and_cleaned_too() {
+        let long = format!("A\nB{}", "x".repeat(5000));
+        let found = read_found(&json!({"login": "kai", "displayName": long})).unwrap();
+        assert_eq!(found.name, format!("A B{}", "x".repeat(297)));
+        let body = format!("You have earned a code: {long}! Click here to redeem: ABC.");
+        let code = read_code(&json!({"type": "x_earned_code", "createdAt": "2026-12-19T10:00:00Z", "body": body}));
+        assert_eq!(code.unwrap().name, format!("A B{}", "x".repeat(297)));
+        let one = |login: &str| json!({"node": {"viewersCount": 5, "broadcaster": {"id": "1", "login": login}}});
+        let edges = json!([one("fine_1"), one("two words"), one("line\nbreak"), one(&long)]);
+        let channels = read_channels(&json!({"data": {"game": {"streams": {"edges": edges}}}}));
+        assert_eq!(channels.iter().map(|c| c.login.as_str()).collect::<Vec<_>>(), ["fine_1"]);
     }
 }

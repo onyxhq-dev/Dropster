@@ -5,6 +5,7 @@ use serde_json::{Value, value::RawValue};
 
 use crate::error::{Error, Result};
 use crate::event::UNKNOWN;
+use crate::miner::is_login;
 
 #[derive(Debug, Clone)]
 pub struct Game {
@@ -234,7 +235,8 @@ struct RawProgress {
 
 impl RawProgress {
     fn read(self) -> (u32, bool, Option<String>) {
-        (self.current_minutes_watched.unwrap_or(0), self.is_claimed.unwrap_or(false), self.claim_id)
+        let minutes = self.current_minutes_watched.unwrap_or(0).min(MOST_MINUTES);
+        (minutes, self.is_claimed.unwrap_or(false), self.claim_id)
     }
 }
 
@@ -265,8 +267,9 @@ struct RawAward {
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
 pub const MOST_DROPS: usize = 500;
 pub const MOST_MINUTES: u32 = 100_000;
+const MOST_LIVE: usize = 100;
 
-const LONGEST_NAME: usize = 300;
+pub(crate) const LONGEST_NAME: usize = 300;
 
 pub(crate) fn label(name: &str) -> String {
     name.chars().take(LONGEST_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
@@ -288,8 +291,20 @@ pub(crate) fn seconds(time: &str) -> Option<i64> {
 
 impl RawCampaign {
     fn read(self) -> Option<Campaign> {
+        if self.time_based_drops.len() > MOST_DROPS {
+            return None;
+        }
         let allow = self.allow.filter(|a| a.is_enabled != Some(false));
         let live = self.live_channels.unwrap_or_default().into_iter();
+        let here = |c: &RawLive| c.game_id.as_ref() == Some(&self.game.id) && c.drops_enabled != Some(false);
+        let mut live: Vec<Channel> = live
+            .filter(|c| here(c) && is_login(&c.login))
+            .map(|c| Channel { id: c.id, login: c.login, viewers: c.viewers.unwrap_or(0) })
+            .collect();
+        if live.len() > MOST_LIVE {
+            live.sort_by_key(|c| std::cmp::Reverse(c.viewers));
+            live.truncate(MOST_LIVE);
+        }
         Some(Campaign {
             starts_at: seconds(&self.start_at)?,
             ends_at: seconds(&self.end_at)?,
@@ -300,18 +315,16 @@ impl RawCampaign {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| c.name.to_lowercase())
+                .filter(|name| is_login(name))
                 .collect(),
-            live: live
-                .filter(|c| c.game_id.as_ref() == Some(&self.game.id) && c.drops_enabled != Some(false))
-                .map(|c| Channel { id: c.id, login: c.login, viewers: c.viewers.unwrap_or(0) })
-                .collect(),
+            live,
             drops: self.time_based_drops.into_iter().map(RawDrop::read).collect::<Option<_>>()?,
             id: self.id,
-            name: self.name,
+            name: label(&self.name),
             game: Game {
                 id: self.game.id,
-                name: self.game.display_name.or(self.game.name)?,
-                slug: self.game.slug.unwrap_or_default(),
+                name: label(&self.game.display_name.or(self.game.name)?),
+                slug: self.game.slug.filter(|slug| slug.len() <= LONGEST_NAME).unwrap_or_default(),
                 cover: picture(self.game.cover),
             },
             event: false,
@@ -323,13 +336,13 @@ impl RawCampaign {
 
 impl RawDrop {
     fn read(self) -> Option<TimedDrop> {
-        let required = self.required_minutes_watched.unwrap_or(0);
+        let required = self.required_minutes_watched.unwrap_or(0).min(MOST_MINUTES);
         let (minutes, claimed, claim_id) = self.progress.map(RawProgress::read).unwrap_or_default();
         Some(TimedDrop {
             starts_at: seconds(&self.start_at)?,
             ends_at: seconds(&self.end_at)?,
             id: self.id,
-            name: self.name,
+            name: label(&self.name),
             required,
             minutes,
             needs_sub: self.required_subs.unwrap_or(0) > 0,
@@ -340,7 +353,7 @@ impl RawDrop {
                 .chain(self.rewards.into_iter().flatten())
                 .map(|b| Reward {
                     id: b.id,
-                    name: b.name.unwrap_or_default(),
+                    name: label(&b.name.unwrap_or_default()),
                     badge: matches!(b.distribution_type.as_deref(), Some("BADGE" | "EMOTE" | "UNKNOWN")),
                     image: picture(b.image),
                     link: String::new(),
@@ -997,5 +1010,71 @@ pub(crate) mod tests {
         for odd in ["a\nb.png", "a b.png", "a\tb.png", "\u{e4}.png", "a\u{7f}.png", "a.png\r\nx: y"] {
             assert_eq!(picture(Some(format!("{PICTURES}{odd}"))), "", "{odd:?}");
         }
+    }
+
+    fn changed(change: impl FnOnce(&mut Value)) -> Vec<Campaign> {
+        let mut v: Value = serde_json::from_slice(LIST).unwrap();
+        change(&mut v["campaigns"][0]);
+        parse_list(v.to_string().as_bytes()).unwrap()
+    }
+    #[test]
+    fn names_from_outside_are_cut_and_lose_their_control_characters() {
+        let long = format!("A\nB\u{1b}]0;C\u{7}{}", "\u{e4}".repeat(5000));
+        let all = changed(|c| {
+            (c["name"], c["game"]["displayName"]) = (json!(long), json!(long));
+            (c["drops"][0]["name"], c["drops"][0]["rewards"][0]["name"]) = (json!(long), json!(long));
+            c["game"]["slug"] = json!("s".repeat(5000));
+        });
+        let (c, short) = (&all[0], format!("A B ]0;C {}", "\u{e4}".repeat(291)));
+        assert_eq!(
+            (&c.name, &c.game.name, &c.drops[0].name, &c.drops[0].rewards[0].name),
+            (&short, &short, &short, &short)
+        );
+        assert_eq!((c.game.slug.as_str(), all.len()), ("", 9));
+        assert_eq!(label("Pok\u{e9} Ball"), "Pok\u{e9} Ball");
+    }
+    #[test]
+    fn minutes_from_outside_have_an_upper_limit() {
+        let all = changed(|c| c["drops"][0]["requiredMinutes"] = json!(4_190_000_000u32));
+        assert_eq!(all[0].drops[0].required, MOST_MINUTES);
+        let mut v: Value = serde_json::from_slice(INVENTORY).unwrap();
+        let drop = &mut v["dropCampaignsInProgress"][0]["timeBasedDrops"][0];
+        (drop["requiredMinutesWatched"], drop["self"]["currentMinutesWatched"]) = (json!(u32::MAX), json!(u32::MAX));
+        let drop = &parse_inventory(&v).unwrap().campaigns[0].drops[0];
+        assert_eq!((drop.required, drop.minutes), (MOST_MINUTES, MOST_MINUTES));
+    }
+    #[test]
+    fn a_campaign_with_far_too_many_drops_is_left_out() {
+        let many = |n: usize| {
+            changed(|c| {
+                let drop = c["drops"][0].clone();
+                let numbered = |n: usize| {
+                    let mut drop = drop.clone();
+                    drop["id"] = json!(n.to_string());
+                    drop
+                };
+                c["drops"] = (0..n).map(numbered).collect();
+            })
+        };
+        assert_eq!(
+            (many(MOST_DROPS).len(), many(MOST_DROPS)[0].drops.len(), many(MOST_DROPS + 1).len()),
+            (9, MOST_DROPS, 8)
+        );
+    }
+    #[test]
+    fn channels_of_the_list_need_a_real_twitch_name() {
+        let all = changed(|c| {
+            let game = c["game"]["id"].clone();
+            let live = |n: usize, login: &str| json!({"id": n.to_string(), "login": login, "viewers": n, "gameId": game, "dropsEnabled": true});
+            let odd = ["two words", "line\nbreak", "\u{e4}bc", "", "a_name_that_is_far_too_long_for_twitch"];
+            let names = odd.iter().copied().chain(["Good_One", "fine2"]);
+            c["channels"] =
+                json!({"isRestricted": true, "allowed": names.map(|n| json!({"login": n})).collect::<Vec<_>>()});
+            let lives = odd.iter().map(|o| live(9999, o)).chain((0..150).map(|n| live(n, &format!("live{n}"))));
+            c["liveChannels"] = lives.collect();
+        });
+        assert_eq!(all[0].allowed, ["good_one", "fine2"]);
+        let live: Vec<&str> = all[0].live.iter().map(|c| c.login.as_str()).collect();
+        assert_eq!((live.len(), live[0], live[99]), (100, "live149", "live50"));
     }
 }

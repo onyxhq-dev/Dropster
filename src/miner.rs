@@ -1826,7 +1826,7 @@ fn clean(names: &[String], most: usize) -> Vec<String> {
     list
 }
 
-fn is_login(name: &str) -> bool {
+pub(crate) fn is_login(name: &str) -> bool {
     let letter = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
     (1..=25).contains(&name.len()) && name.bytes().all(letter)
 }
