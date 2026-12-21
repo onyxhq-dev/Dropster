@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,7 +11,9 @@ use tokio::sync::OnceCell;
 use tokio::time::sleep;
 
 use crate::account::{Account, TV, identity, new_device_id};
-use crate::campaign::{Campaign, Channel, Inventory, label, now, parse_inventory, parse_list, picture, seconds, site};
+use crate::campaign::{
+    Campaign, Channel, Inventory, MOST_LISTED, cut, label, now, parse_inventory, parse_list, picture, seconds, site,
+};
 use crate::error::{Error, Result};
 use crate::event::parse_events;
 use crate::http::{Answer, Http};
@@ -393,7 +395,7 @@ fn read_channels(answer: &Value) -> Vec<Channel> {
             viewers: edge["node"]["viewersCount"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
         })
     };
-    edges.into_iter().flatten().filter_map(channel).collect()
+    edges.into_iter().flatten().filter_map(channel).take(MOST_LOGINS).collect()
 }
 
 pub struct List {
@@ -431,7 +433,14 @@ impl List {
             Ok(events) => list.join(events),
             Err(_) => list.forget(&[EVENTS, BADGES]),
         }
+        list.tell_cut();
         list
+    }
+
+    fn tell_cut(&self) {
+        if let Some(text) = cut(&self.all) {
+            println!("{text}");
+        }
     }
 
     fn stored(&self, name: &str) -> Vec<u8> {
@@ -472,7 +481,7 @@ impl List {
     }
 
     async fn ask(&mut self, http: &Http, now: i64) -> Result<i64> {
-        let mut pause = LIST_PAUSE;
+        let (mut pause, turn) = (LIST_PAUSE, self.turn);
         match self.ask_drops(http, LIST).await {
             Ok(()) => self.read = now,
             Err(e) if now - self.read < OLD => return Err(e),
@@ -487,6 +496,9 @@ impl List {
         }
         if self.ask_events(http).await || self.heard == 0 {
             self.heard = now;
+        }
+        if self.turn != turn {
+            self.tell_cut();
         }
         Ok(pause)
     }
@@ -504,11 +516,13 @@ impl List {
         }
         let (events, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.all).into_iter().partition(|c| c.event);
         if self.copied {
+            let lives: HashMap<&str, &Vec<Channel>> = old.iter().map(|c| (c.id.as_str(), &c.live)).collect();
             for drop in &mut drops {
-                drop.live = old.iter().find(|c| c.id == drop.id).map(|c| c.live.clone()).unwrap_or_default();
+                drop.live = lives.get(drop.id.as_str()).map(|live| (*live).clone()).unwrap_or_default();
             }
-            let missing: Vec<Campaign> = old.into_iter().filter(|c| !drops.iter().any(|d| d.id == c.id)).collect();
-            drops.extend(missing);
+            let known: HashSet<String> = drops.iter().map(|d| d.id.clone()).collect();
+            drops.extend(old.into_iter().filter(|c| !known.contains(&c.id)));
+            drops.truncate(MOST_LISTED);
         }
         self.all = drops;
         self.join(events);
@@ -947,5 +961,24 @@ mod tests {
         }
         let chest = r#"{"data":{"channel":{"id":"c","self":{"communityPoints":{"balance":-5,"availableClaim":{"id":"x"}}}},"claimCommunityPoints":{"currentPoints":9223372036854775807}}}"#;
         assert_eq!(Twitch::new(says(chest), account()).open_chest("one").await.unwrap(), MOST_POINTS);
+    }
+
+    #[tokio::test]
+    async fn old_campaigns_do_not_pile_up_while_the_copy_keeps_changing() {
+        let (world, http, dir) = offered().await;
+        let (mut list, mut seen, now) = (List::load(&dir), 0, crate::campaign::now());
+        list.fetch(&http, now, &mut seen).await.unwrap();
+        world.lock().unwrap().list_status = 503;
+        for round in 0..4 {
+            let one = |n: usize| {
+                json!({"id": format!("{round}-{n}"), "name": "x", "status": "ACTIVE", "game": {"id": "g", "name": "G"},
+                "startAt": "2026-12-01T00:00:00Z", "endAt": "2036-12-30T00:00:00Z", "drops": []})
+            };
+            let copy = json!({"campaigns": (0..4000 + round).map(one).collect::<Vec<_>>()}).to_string();
+            world.lock().unwrap().copies.insert("drops.json", copy);
+            list.fetch(&http, now + (3 + round as i64) * 3600, &mut seen).await.unwrap();
+        }
+        assert_eq!((list.all.len() - events(&list.all), events(&list.all)), (crate::campaign::MOST_LISTED, 5));
+        assert!(list.all.iter().any(|c| c.id == "3-0") && crate::campaign::cut(&list.all).is_some());
     }
 }

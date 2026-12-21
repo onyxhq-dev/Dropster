@@ -265,6 +265,8 @@ struct RawAward {
 }
 
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
+pub const MOST_CAMPAIGNS: usize = 2000;
+pub const MOST_LISTED: usize = 5 * MOST_CAMPAIGNS;
 pub const MOST_DROPS: usize = 500;
 pub const MOST_MINUTES: u32 = 100_000;
 const MOST_LIVE: usize = 100;
@@ -382,8 +384,32 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
             matches!(campaign.status.as_deref(), Some("ACTIVE" | "UPCOMING")).then(|| campaign.read())?
         })
         .filter(|c| known.insert(c.id.clone()))
+        .take(MOST_LISTED)
         .collect();
     if all.is_empty() { Err(Error::Data("campaign list")) } else { Ok(all) }
+}
+
+pub fn keep(mut list: Vec<Campaign>, first: impl Fn(&Campaign) -> bool) -> Vec<Campaign> {
+    if list.len() <= MOST_CAMPAIGNS {
+        return list;
+    }
+    let mut room = [MOST_CAMPAIGNS; 2];
+    let mut take = |c: &Campaign, wanted: bool| {
+        let room = &mut room[usize::from(c.event)];
+        let taken = wanted && *room > 0;
+        *room -= usize::from(taken);
+        taken
+    };
+    let ahead: Vec<bool> = list.iter().map(|c| take(c, first(c))).collect();
+    let mut ahead = ahead.into_iter();
+    list.retain(|c| ahead.next() == Some(true) || take(c, true));
+    list
+}
+
+pub fn cut(list: &[Campaign]) -> Option<String> {
+    let events = list.iter().filter(|c| c.event).count();
+    let most = events.max(list.len() - events);
+    (most > MOST_CAMPAIGNS).then(|| format!("The list has {most} campaigns, each account keeps {MOST_CAMPAIGNS}"))
 }
 
 pub fn parse_inventory(data: &Value) -> Result<Inventory> {
@@ -1118,5 +1144,32 @@ pub(crate) mod tests {
         };
         let (long, mine) = (copies(&list[0]), Inventory { campaigns: copies(&list[1]), awards: HashMap::new() });
         assert_eq!(merge(long, &mine, &HashMap::new()).len(), 60_000);
+    }
+
+    #[test]
+    fn a_list_that_is_far_too_long_keeps_what_you_want_first_and_its_order() {
+        let one = parse_list(LIST).unwrap().remove(0);
+        let numbered = |n: usize, event: bool| Campaign { id: format!("{n}"), event, ..one.clone() };
+        let long: Vec<Campaign> = (0..5000).map(|n| numbered(n, n % 2 == 1)).collect();
+        assert_eq!(cut(&long).unwrap(), "The list has 2500 campaigns, each account keeps 2000");
+        let wanted = |c: &Campaign| c.id.parse::<usize>().unwrap() >= 4990;
+        let kept = keep(long, wanted);
+        let ids: Vec<usize> = kept.iter().map(|c| c.id.parse().unwrap()).collect();
+        assert_eq!((ids.len(), kept.iter().filter(|c| c.event).count()), (4000, 2000));
+        assert!(ids.is_sorted() && (4990..5000).all(|n| ids.contains(&n)));
+        assert_eq!((ids[0], ids[3989], ids.contains(&3990)), (0, 3989, false));
+        let short: Vec<Campaign> = (0..2000).map(|n| numbered(n, false)).collect();
+        assert_eq!((cut(&short), keep(short, |_| false).len()), (None, 2000));
+        let all_wanted: Vec<Campaign> = (0..2600).map(|n| numbered(n, false)).collect();
+        assert_eq!(keep(all_wanted, |_| true).last().unwrap().id, "1999");
+    }
+    #[test]
+    fn a_list_never_holds_more_than_five_times_what_an_account_keeps() {
+        let one = |n: usize| {
+            json!({"id": n.to_string(), "name": "x", "status": "ACTIVE", "game": {"id": "g", "name": "G"},
+            "startAt": "2026-12-01T00:00:00Z", "endAt": "2026-12-30T00:00:00Z", "drops": []})
+        };
+        let long = json!({"campaigns": (0..MOST_LISTED + 50).map(one).collect::<Vec<_>>()});
+        assert_eq!(parse_list(long.to_string().as_bytes()).unwrap().len(), MOST_LISTED);
     }
 }
