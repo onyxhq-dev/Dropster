@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      packages: read
     outputs:
       commit: ${{ steps.raise.outputs.commit }}
     steps:
@@ -31,6 +32,7 @@ jobs:
           fetch-depth: 0
       - id: raise
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
@@ -38,6 +40,13 @@ jobs:
           last=$(git tag -l 'v*' | tr -d v | sort -V | tail -n 1)
           [ "$VERSION" != "$last" ] || fail "$VERSION is already released"
           [ "$(printf '%s\n' "$last" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ] || fail "The last release is already $last"
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          ! grep -qxF "v$VERSION" <<< "$releases" || fail "A release $VERSION is already there"
+          image=${GITHUB_REPOSITORY,,}
+          token=$(curl -sS -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$image:pull" | jq -r '.token // empty')
+          found=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/$image/manifests/$VERSION")
+          [ "$found" != 200 ] || fail "A package $VERSION is already published. Run the failed jobs of that release again, or take the next number"
+          [ "$found" = 404 ] || fail "The registry does not say if a package $VERSION is there, it answered $found"
           sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
           sed -i "/^name = \"dropster\"$/{n;s/.*/version = \"$VERSION\"/}" Cargo.lock
           cargo metadata --locked --format-version 1 > /dev/null
