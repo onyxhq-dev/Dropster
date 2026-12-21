@@ -54,6 +54,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/packages.yml
     with:
       version: ${{ inputs.version }}
@@ -77,10 +79,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ needs.version.outputs.commit }}
+          DIGEST: ${{ needs.packages.outputs.digest }}
+          HUB: ${{ needs.packages.outputs.hub }}
+          NAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           last=$(git describe --tags --abbrev=0)
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
           {
             git log --no-merges --format='- %s' "$last..$COMMIT" -- src web Cargo.lock Dockerfile unraid | grep -vxF -e "- Version $VERSION" || true
+            echo
+            echo "\`$image:$VERSION\` is \`$DIGEST\`${HUB:+, \`$NAME/dropster:$VERSION\` on Docker Hub is \`$HUB\`}. Check it with \`gh attestation verify oci://$image:$VERSION --repo $GITHUB_REPOSITORY\`."
             echo
             echo "How to install or update it is in the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme)."
           } > notes.md

@@ -15,7 +15,12 @@ on:
         type: string
     secrets:
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
+    outputs:
+      digest:
+        value: ${{ jobs.package.outputs.digest }}
+      hub:
+        value: ${{ jobs.package.outputs.hub }}
 
 permissions:
   contents: read
@@ -37,6 +42,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.github.outputs.digest }}
+      hub: ${{ steps.sum.outputs.hub }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -56,6 +66,7 @@ jobs:
             --label org.opencontainers.image.licenses=AGPL-3.0-only \
             --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
       - name: Publish
+        id: github
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -64,8 +75,17 @@ jobs:
             docker tag dropster "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' dropster | sed -n "s|^$IMAGE@||p")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The registry gave no digest for $IMAGE"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.github.outputs.digest }}
       - name: Publish on Docker Hub
+        id: hub
         if: vars.DOCKERHUB_USERNAME != ''
+        continue-on-error: true
         env:
           NAME: ${{ vars.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -75,3 +95,30 @@ jobs:
             docker tag dropster "$NAME/dropster:$tag"
             docker push "$NAME/dropster:$tag"
           done
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' dropster | sed -n "s|^$NAME/dropster@||p")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The registry gave no digest for $NAME/dropster"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - id: sign
+        if: steps.hub.outputs.digest != ''
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: docker.io/${{ vars.DOCKERHUB_USERNAME }}/dropster
+          subject-digest: ${{ steps.hub.outputs.digest }}
+      - name: Sum up
+        id: sum
+        env:
+          DIGEST: ${{ steps.github.outputs.digest }}
+          HUB: ${{ steps.hub.outputs.digest }}
+          NAME: ${{ vars.DOCKERHUB_USERNAME }}
+          PUSHED: ${{ steps.hub.outcome }}
+          SIGNED: ${{ steps.sign.outcome }}
+        run: |
+          echo "\`$IMAGE\` is \`$DIGEST\`, tags: $TAGS" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SIGNED" = success ]; then
+            echo "hub=$HUB" >> "$GITHUB_OUTPUT"
+            echo "\`$NAME/dropster\` is \`$HUB\`, tags: $TAGS" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$PUSHED" != skipped ]; then
+            echo "::warning::Docker Hub did not get a signed package, look at the steps above"
+            echo "Docker Hub did not get a signed package." >> "$GITHUB_STEP_SUMMARY"
+          fi

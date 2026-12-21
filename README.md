@@ -82,7 +82,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
-They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines.
+They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines. New packages carry a proof of that, check one with `gh attestation verify oci://ghcr.io/onyxhq-dev/dropster:latest --repo onyxhq-dev/Dropster`.
 
 ## Encrypt the data
 
