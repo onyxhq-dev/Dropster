@@ -20,6 +20,7 @@ const DAYS: usize = 400;
 const EVENTS: usize = 200;
 const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
+const TEXT: usize = 300;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,17 +210,18 @@ impl Store {
         self.add(Event {
             at: now,
             kind: Kind::Claimed,
-            text: format!("Claimed {name} ({game})"),
+            text: short(&format!("Claimed {name} ({game})")),
             image: image.to_owned(),
         });
     }
 
     pub fn note(&mut self, now: i64, kind: Kind, text: &str) {
+        let text = short(text);
         let known = |e: &Event| e.kind == kind && e.text == text && now - e.at < REPEAT;
         if kind == Kind::Problem && self.activity.iter().any(known) {
             return;
         }
-        self.add(Event { at: now, kind, text: text.to_owned(), image: String::new() });
+        self.add(Event { at: now, kind, text, image: String::new() });
     }
 
     fn add(&mut self, event: Event) {
@@ -237,6 +239,11 @@ impl Store {
             println!("{e}");
         }
     }
+}
+
+fn short(text: &str) -> String {
+    let plain = |c: char| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c };
+    text.chars().take(TEXT).map(plain).collect()
 }
 
 fn read<T: Default + DeserializeOwned>(vault: &Vault, dir: &Path, name: &str) -> Result<T> {
@@ -392,6 +399,31 @@ mod tests {
         store.note(3800, Kind::Switched, "Watching one");
         store.note(3900, Kind::Switched, "Watching one");
         assert_eq!(store.activity.len(), 5);
+    }
+
+    #[test]
+    fn a_text_from_outside_is_noted_short_and_on_one_line() {
+        let dir = temp_dir();
+        let mut store = open(&dir).unwrap();
+        let name = "Rust\n2027-01-15T00:00:00Z Signed out of Twitch\r\u{1b}]0;TITLE\u{7}\u{9b}\u{2028}";
+        store.note(0, Kind::Info, &format!("Watching one for {name}"));
+        store.note_claim(1, name, name, "");
+        for event in &store.activity {
+            assert!(!event.text.chars().any(|c| c.is_control() || c == '\u{2028}'), "{:?}", event.text);
+            assert!(event.text.contains("Rust 2027-01-15T00:00:00Z Signed out of Twitch  ]0;TITLE"), "{:?}", event.text);
+        }
+        let long = format!("Twitch refused: {}", "\u{e9}\u{1f600}".repeat(100_000));
+        store.note(10, Kind::Problem, &long);
+        store.note(20, Kind::Problem, &long);
+        store.note_claim(30, &long, "Rust", "");
+        assert_eq!(store.activity.len(), 4);
+        assert!(store.activity.iter().all(|e| e.text.chars().count() <= 300));
+        assert!(store.activity[1].text.starts_with("Twitch refused: \u{e9}\u{1f600}\u{e9}"));
+        assert_eq!(store.activity[1].text.chars().count(), 300);
+        assert!(std::fs::metadata(dir.join("logs/activity.json")).unwrap().len() < 10_000);
+        let old = format!(r#"[{{"at":1,"kind":"info","text":"a\nb {}"}}]"#, "x".repeat(5000));
+        crate::vault::tests::put(dir.join("logs/activity.json"), old.as_bytes()).unwrap();
+        assert!(open(&dir).unwrap().activity[0].text.starts_with("a\nb xxx"));
     }
 
     #[test]
