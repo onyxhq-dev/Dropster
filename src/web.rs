@@ -137,16 +137,16 @@ impl Kept {
     fn read(vault: &Vault) -> Result<Kept> {
         let path = vault.root.join(KEY);
         let body = vault.read(&path)?.unwrap_or_default();
-        let number = |part: &[u8]| i64::from_be_bytes(part.try_into().unwrap_or_default());
         let Some((secret, rest)) = body.split_at_checked(32) else {
             let mut kept = Kept { secret: vec![0; 32], ..Kept::default() };
             getrandom::fill(&mut kept.secret).expect("the system has random numbers");
             vault.write(&path, &kept.body())?;
             return Ok(kept);
         };
-        let (floor, rest) = rest.split_at_checked(8).unwrap_or_default();
-        let ended = rest.chunks_exact(16).map(|one| (number(&one[..8]), number(&one[8..]) as u64)).collect();
-        Ok(Kept { secret: secret.to_vec(), floor: number(floor), ended })
+        let mut numbers = rest.as_chunks::<8>().0.iter().map(|number| i64::from_be_bytes(*number));
+        let floor = numbers.next().unwrap_or_default();
+        let ended = std::iter::from_fn(|| Some((numbers.next()?, numbers.next()? as u64))).collect();
+        Ok(Kept { secret: secret.to_vec(), floor, ended })
     }
 
     fn goes_on(&self, one: &(i64, u64)) -> bool {
@@ -494,6 +494,7 @@ fn from_another_site(request: &HttpRequest) -> bool {
 }
 
 async fn guard(request: HttpRequest, next: Next) -> Response {
+    let private = request.uri().path().starts_with("/api/");
     let mut response = if from_another_site(&request) {
         (StatusCode::FORBIDDEN, "This was sent by another website").into_response()
     } else {
@@ -503,6 +504,9 @@ async fn guard(request: HttpRequest, next: Next) -> Response {
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    if private && !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -533,7 +537,7 @@ async fn hello(State(app): Shared, request: HttpRequest) -> Json<Value> {
     let (signed_in, door, vault) = (app.signed_in(&request), app.door(), &app.web.crew.vault);
     Json(json!({
         "password": door.as_ref().map_or("none", |door| door.name()), "signed_in": signed_in,
-        "refused": app.refused(&request), "now": now(), "version": VERSION, "build": app.build,
+        "refused": app.refused(&request), "now": now(), "version": signed_in.then_some(VERSION), "build": app.build,
         "widget": door.filter(|_| signed_in).map(|door| door.sign(WIDGET)),
         "closed": vault.closed, "encrypted": signed_in.then(|| vault.encrypted()),
     }))
@@ -1792,6 +1796,32 @@ mod tests {
         assert!(all_of(&raw(&p, "127.0.0.1", health).await).await.starts_with("HTTP/1.1 200"));
         held.swap_remove(0);
         assert!(timeout(Duration::from_secs(5), all_of(&waiting)).await.unwrap().starts_with("HTTP/1.1 200"));
+    }
+
+    #[tokio::test]
+    async fn answers_with_private_data_are_not_kept_by_browsers_or_proxies() {
+        let p = page(&temp_dir(), Some("one")).await;
+        let cookie = p.cookie("one").await;
+        let key = p.hello(&cookie).await["widget"].as_str().unwrap().to_owned();
+        let paths = [format!("/api/widget/1?key={key}"), "/api/widget/1".into(), "/api/hello".into()];
+        for path in paths {
+            let answer = p.get(&path).header("cookie", &cookie).send().await.unwrap();
+            assert_eq!(answer.headers()["cache-control"], "no-store", "{path}");
+        }
+        let answer = p.post("/api/command/1", GAMES).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(answer.headers()["cache-control"], "no-store");
+        assert_eq!(p.open("one").await.headers()["cache-control"], "no-store");
+        assert_eq!(p.get("/api/state/1").header("cookie", &cookie).send().await.unwrap().status(), 200);
+        assert_eq!(p.get("/app.js").send().await.unwrap().headers()["cache-control"], "no-cache");
+    }
+
+    #[tokio::test]
+    async fn the_version_is_told_only_after_signing_in() {
+        let p = page(&temp_dir(), Some("one")).await;
+        let (nobody, inside) = (p.hello("").await, p.hello(&p.cookie("one").await).await);
+        assert!(nobody["version"].is_null() && nobody["build"].is_string(), "{nobody}");
+        assert!(inside["version"] == VERSION && inside["build"] == nobody["build"], "{inside}");
+        assert_eq!(page(&temp_dir(), None).await.hello("").await["version"], VERSION);
     }
 
     #[tokio::test]
