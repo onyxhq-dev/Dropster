@@ -422,16 +422,20 @@ function track(c) {
 }
 
 function notices() {
-  const rows = [...new Set(S.held.map(d => d.game))].map(game => {
-    const drops = S.held.filter(d => d.game === game);
+  const close = (ids, name) => h('button', {
+    type: 'button', class: 'close', title: t('Delete'), 'aria-label': `${t('Delete')}: ${name}`, data: { key: ids[0] }, onclick: () => hide(ids),
+  }, icon('remove'));
+  const rows = [...new Set(held().map(d => d.game))].map(game => {
+    const drops = held().filter(d => d.game === game);
     return h('li', {}, picture(drops[0].image, 'pic'), h('div', {}, h('h3', {}, game),
       h('p', {}, t(drops.length > 1 ? '{} are ready to claim. Link your account {} to get them.' : '{} is ready to claim. Link your account {} to get it.',
         new Intl.ListFormat(local).format(drops.map(d => d.name)), timed('within', Math.min(...drops.map(d => d.until))))),
-      link(t('Link account'), drops[0].link_url, 'small')));
+      link(t('Link account'), drops[0].link_url, 'small')), close(drops.map(noticeId), game));
   });
   const fresh = news().map(e => h('li', {}, picture(cover(starOf(e)?.cover, 150), 'pic', true), h('div', {}, h('b', {}, said(e.text)),
-    h('p', {}, `${day(e.at)}, ${hour(e.at)}`))));
-  return [h('h2', {}, t('Notifications')), rows.length + fresh.length ? h('ul', {}, rows, fresh)
+    h('p', {}, `${day(e.at)}, ${hour(e.at)}`)), close([newsId(e)], said(e.text))));
+  return [h('div', { class: 'top' }, h('h2', {}, t('Notifications')),
+    rows.length + fresh.length > 1 && button(t('Delete all'), () => hide(notes()), 'act low')), rows.length + fresh.length ? h('ul', {}, rows, fresh)
     : h('p', { class: 'empty' }, t('Nothing needs you right now. Finished drops that wait for a linked account show up here.'))];
 }
 
@@ -442,7 +446,7 @@ if (!canPop) {
   for (const id of POPS) $(id).hidden = true;
   addEventListener('click', e => {
     const wanted = e.target.closest('[popovertarget]')?.getAttribute('popovertarget');
-    for (const id of POPS) if (!$(id).contains(e.target)) $(id).hidden = id !== wanted || !$(id).hidden;
+    for (const id of POPS) if (!e.composedPath().includes($(id))) $(id).hidden = id !== wanted || !$(id).hidden;
     render();
   });
 }
@@ -452,13 +456,25 @@ function shut(id) {
   else $(id).hidden = true;
 }
 
-const news = () => S.activity.filter(e => e.kind === 'news' && now() - e.at < 7 * 86400);
+const noticeId = d => `${d.game}|${d.name}|${d.until}`;
+const newsId = e => `${e.at}|${e.text}`;
+const deleted = new Set();
+const stays = id => !S.hidden.includes(id) && !deleted.has(`${seat}|${id}`);
+const held = () => S.held.filter(d => stays(noticeId(d)));
+const news = () => S.activity.filter(e => e.kind === 'news' && now() - e.at < 7 * 86400 && stays(newsId(e)));
+const notes = () => [...held().map(noticeId), ...news().map(newsId)];
+async function hide(ids) {
+  const mine = ids.map(id => `${seat}|${id}`);
+  mine.forEach(id => deleted.add(id));
+  render();
+  if (await tell({ do: 'hide', ids })) return;
+  mine.forEach(id => deleted.delete(id));
+  render();
+}
 const starOf = e => (catalog ?? S.campaigns).find(c => e.text.includes(` for ${c.game}: `));
-const noticeId = d => `${seat}|${d.game}|${d.name}|${d.until}`;
-const noticeIds = () => [...S.held.map(noticeId), ...news().map(e => `${seat}|${e.at}|${e.text}`)];
 let seen = JSON.parse(localStorage.getItem('seen') ?? '[]');
 function bell() {
-  const all = noticeIds();
+  const all = notes().map(id => `${seat}|${id}`);
   if (isOpen('notices') && all.some(id => !seen.includes(id))) {
     seen = [...new Set([...seen, ...all])].slice(-200);
     localStorage.setItem('seen', JSON.stringify(seen));
@@ -1322,7 +1338,7 @@ function render() {
   }
   slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
-  draw('notices', [S.held, news(), catalogAt, new Date().toDateString()], notices);
+  draw('notices', [held(), news(), catalogAt, new Date().toDateString()], notices);
   draw('people', [people, seat, name()], accounts);
   bell();
   if ($('choice').open) draw('choice', [chosen, catalogAt, S.stars, S.never, S.mode], choice);

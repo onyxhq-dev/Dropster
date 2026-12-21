@@ -43,7 +43,7 @@ const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
-const PRIVATE: [&str; 7] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem"];
+const PRIVATE: [&str; 8] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden"];
 const MOST_ASKED: usize = 10;
 const POLL_TRIES: u32 = 3;
 const LIST_BUSY: u32 = 3;
@@ -83,6 +83,9 @@ pub enum Command {
     Skip {
         id: String,
         on: bool,
+    },
+    Hide {
+        ids: Vec<String>,
     },
     Rest {
         rest: Option<Rest>,
@@ -1383,6 +1386,14 @@ impl Miner {
                 self.rebuild();
                 self.choose.due = now;
             }
+            Command::Hide { ids } => {
+                let hidden = &self.store.settings.hidden;
+                let held = self.held.iter().map(|h| format!("{}|{}|{}", h.game, h.name, h.until));
+                let news = self.store.activity.iter().filter(|e| e.kind == Kind::News);
+                let all = held.chain(news.map(|e| format!("{}|{}", e.at, e.text)));
+                self.store.settings.hidden = all.filter(|id| ids.contains(id) || hidden.contains(id)).collect();
+                self.store.save().map_err(plain)?;
+            }
             Command::Rest { rest } => {
                 if rest.as_ref().is_some_and(|r| !r.right()) {
                     return Err("Choose a time and at least one day".into());
@@ -1491,6 +1502,7 @@ impl Miner {
             login: old.login,
             claimed: old.claimed,
             told: old.told,
+            hidden: old.hidden,
             redeem: old.redeem,
             paused: old.paused,
             pick: None,
@@ -1788,6 +1800,7 @@ impl Miner {
             "codes": self.codes,
             "linked_at": self.linked_at,
             "activity": self.store.activity,
+            "hidden": self.store.settings.hidden,
             "next": self.lists.due,
         })
         .to_string();
@@ -2303,6 +2316,37 @@ mod tests {
         let told = t.world(|w| w.mail.iter().filter(|m| m.contains("Campaign new")).count());
         assert_eq!(told, 2);
         assert_eq!(t.miner.store.activity.iter().filter(|e| e.kind == Kind::News).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_notification_stays_deleted_and_the_log_keeps_it() {
+        let mut world = two_games();
+        world.campaigns[1].linked = false;
+        world.minutes.insert("t1".into(), 15);
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(MINUTE).await;
+        t.say(wish(Wishes::Stars, "Rust", true)).await.unwrap();
+        t.world(|w| w.campaign("new", "Rust", 48, &[("n1", 15)]).starts = START + 3 * HOUR);
+        t.run(HOUR).await;
+        let s = t.state();
+        let news = s["activity"].as_array().unwrap().iter().find(|e| e["kind"] == "news").unwrap();
+        let news = format!("{}|{}", news["at"], news["text"].as_str().unwrap());
+        let held = format!("Tarkov|Drop t1|{}", s["held"][0]["until"]);
+        assert_eq!(s["hidden"], json!([]));
+        t.say(Command::Hide { ids: vec![news.clone(), "never shown".into()] }).await.unwrap();
+        assert_eq!(t.state()["hidden"], json!([news]));
+        t.say(Command::Hide { ids: vec![held.clone()] }).await.unwrap();
+        assert_eq!(t.state()["hidden"], json!([news, held]));
+        assert_eq!((t.noted("Announced for Rust"), t.state()["held"].as_array().unwrap().len()), (1, 1));
+        let copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
+        assert!(copy.get("hidden").is_none());
+        t.say(Command::Restore { copy }).await.unwrap();
+        assert_eq!(t.state()["hidden"], json!([news, held]));
+        assert_eq!(Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap().settings.hidden.len(), 2);
+        t.world(|w| w.campaigns[1].linked = true);
+        t.run(31 * MINUTE).await;
+        t.say(Command::Hide { ids: vec![] }).await.unwrap();
+        assert_eq!(t.state()["hidden"], json!([news]));
     }
 
     #[tokio::test]

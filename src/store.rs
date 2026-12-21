@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,6 +47,7 @@ pub struct Settings {
     pub awake: i64,
     pub letters: Option<Letters>,
     pub told: BTreeMap<String, i64>,
+    pub hidden: BTreeSet<String>,
     pub redeem: BTreeMap<String, (String, String)>,
 }
 
