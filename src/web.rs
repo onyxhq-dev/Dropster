@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use aws_lc_rs::{constant_time, hmac};
@@ -21,10 +23,11 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::spawn_blocking;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Sleep, sleep, timeout};
 use tower_service::Service;
 
 use crate::campaign::now;
@@ -457,6 +460,41 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
     Ok((router.into_make_service_with_connect_info(), mode))
 }
 
+struct Steady {
+    stream: TcpStream,
+    slow: Duration,
+    stuck: Option<Pin<Box<Sleep>>>,
+}
+
+impl AsyncRead for Steady {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Steady {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let wrote = Pin::new(&mut self.stream).poll_write(cx, buf);
+        if wrote.is_ready() {
+            self.stuck = None;
+            return wrote;
+        }
+        let slow = self.slow;
+        match self.stuck.get_or_insert_with(|| Box::pin(sleep(slow))).as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 pub async fn serve(
     listener: TcpListener,
     mut make: IntoMakeServiceWithConnectInfo<Router, SocketAddr>,
@@ -493,6 +531,7 @@ pub async fn serve(
         let (builder, callers, places) = (builder.clone(), callers.clone(), places.clone());
         tokio::spawn(async move {
             let _place = if own { None } else { places.acquire_owned().await.ok() };
+            let stream = Steady { stream, slow, stuck: None };
             let _ = builder.serve_connection(TokioIo::new(stream), service).await;
             taken(&callers, -1);
         });
@@ -1871,6 +1910,42 @@ mod tests {
             assert!(all.starts_with(answer), "{start}: {all}");
             assert!(from.elapsed() >= Duration::from_millis(900), "{start}");
         }
+    }
+
+    async fn greedy(p: &Page, times: usize, room: u32) -> TcpStream {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(room).unwrap();
+        socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        let stream = socket.connect(p.at["http://".len()..].parse().unwrap()).await.unwrap();
+        let text = "GET /app.js HTTP/1.1\r\nhost: x\r\n\r\n".repeat(times);
+        assert_eq!(stream.try_write(text.as_bytes()).unwrap(), text.len());
+        stream
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_nobody_reads_ends_the_connection() {
+        let p = hasty_page(Some("one")).await;
+        let stream = greedy(&p, 40, 4096).await;
+        sleep(Duration::from_secs(4)).await;
+        let all = timeout(Duration::from_secs(20), all_of(&stream)).await.unwrap();
+        let answers = all.matches("HTTP/1.1 200").count();
+        assert!(answers < 40, "{answers}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_read_slowly_arrives_whole() {
+        let p = hasty_page(Some("one")).await;
+        let stream = greedy(&p, 40, 65536).await;
+        let (mut first, mut part) = (vec![], [0; 32768]);
+        for _ in 0..20 {
+            sleep(Duration::from_millis(200)).await;
+            if let Ok(n) = stream.try_read(&mut part) {
+                first.extend(&part[..n]);
+            }
+        }
+        let rest = timeout(Duration::from_secs(20), all_of(&stream)).await.unwrap();
+        let all = String::from_utf8_lossy(&first).into_owned() + &rest;
+        assert_eq!(all.matches("HTTP/1.1 200").count(), 40);
     }
 
     #[tokio::test]
