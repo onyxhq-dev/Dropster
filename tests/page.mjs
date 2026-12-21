@@ -13,7 +13,7 @@ function page(lang) {
   const list = JSON.parse(readFileSync(new URL(`../web/lang/${lang}.json`, import.meta.url), 'utf8'));
   const made = [];
   const h = (tag, props, text) => (made.push({ ...props, text }), made.at(-1));
-  const parts = ['function fill', 'const t = ', 'function gaps', 'function said'].map(piece);
+  const parts = ['function fill', 'const t = ', 'function gaps', 'function said', 'const link = ', 'function linkTo'].map(piece);
   const at = lines.findIndex(line => line.startsWith('  rules = '));
   const rule = lines.slice(at, lines.findIndex((line, i) => i >= at && line.endsWith(';')) + 1).join('\n');
   const mode = lines.find(line => line.includes('mine.mode = '));
@@ -22,7 +22,7 @@ function page(lang) {
     ${parts.join('\n')}
     words = list;
     ${rule}
-    return { said, gaps, t, mode: json => { const mine = {}; ${mode} return mine.mode; } };`)(h, class {}, list);
+    return { said, gaps, linkTo, t, mode: json => { const mine = {}; ${mode} return mine.mode; } };`)(h, class {}, list);
 }
 
 const de = page('de');
@@ -61,6 +61,15 @@ assert.deepEqual(de.gaps(['', ' A ', ''], ' A  A y'), [' A ', 'y']);
 assert.equal(de.gaps(['', ' A ', ''], ' A y'), null);
 assert.equal(de.gaps(['ab', 'bc'], 'abc'), null);
 assert.deepEqual(de.gaps(['ab', 'bc'], 'abxbc'), ['x']);
+
+assert.equal(de.linkTo('https://www.example.com/link?a=1').text, 'Konto verknüpfen auf example.com');
+assert.equal(de.linkTo('https://www.example.com/link?a=1').href, 'https://www.example.com/link?a=1');
+assert.equal(de.linkTo('https://twitch.tv@evil.example/twitch.tv').text, 'Konto verknüpfen auf evil.example');
+assert.equal(de.linkTo('https://twitch.tv\\@evil.example/').text, 'Konto verknüpfen auf twitch.tv');
+assert.equal(de.linkTo('https://exаmple.com/').text, 'Konto verknüpfen auf xn--exmple-4nf.com');
+for (const bad of [undefined, null, '', 'http://example.com/', 'javascript:alert(1)', 'https://', 'https:///', ' https://example.com/', 'HTTPS://example.com/', '//example.com/', 7, {}]) {
+  assert.equal(de.linkTo(bad), false, String(bad));
+}
 
 assert.equal(de.mode({ priority: [], priority_mode: 0 }), 'priority_list');
 assert.equal(de.mode({ priority: [], priority_mode: 1 }), 'ending_soonest');

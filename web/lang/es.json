@@ -89,7 +89,7 @@
   "No live channels to show.": "No hay canales en directo.",
   "{} is ready to claim. Link your account {} to get it.": "{} está listo. Vincula tu cuenta {} para conseguirlo.",
   "{} are ready to claim. Link your account {} to get them.": "{} están listos. Vincula tu cuenta {} para conseguirlos.",
-  "Link account": "Vincular cuenta",
+  "Link account on {}": "Vincular cuenta en {}",
   "Nothing needs you right now. Finished drops that wait for a linked account show up here.": "Ahora no hay nada pendiente. Aquí aparecen los drops terminados que esperan una cuenta vinculada.",
   "Twitch also counts {}: {}": "Twitch también cuenta {}: {}",
   "Mine {} now": "Minar {} ahora",

@@ -64,19 +64,6 @@ function gaps(parts, text) {
   }
   return at < end ? [...found, text.slice(at, end)] : null;
 }
-function gaps(parts, text) {
-  const end = text.length - parts.at(-1).length;
-  if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) return null;
-  const found = [];
-  let at = parts[0].length;
-  for (const part of parts.slice(1, -1)) {
-    const next = text.indexOf(part, at + 1);
-    if (next < 0) return null;
-    found.push(text.slice(at, next));
-    at = next + part.length;
-  }
-  return at < end ? [...found, text.slice(at, end)] : null;
-}
 function said(text) {
   if (words.said[text]) return words.said[text];
   if (typeof text !== 'string' || text.length > 1000) return text;
@@ -337,6 +324,13 @@ const button = (text, act, className = 'act', key = text) =>
   h('button', { type: 'button', class: className, data: { key }, onclick: act }, text);
 const link = (text, address, className = 'act') =>
   /^https:\/\//.test(address ?? '') && h('a', { class: className, href: address, target: '_blank', rel: 'noreferrer' }, text);
+function linkTo(address) {
+  try {
+    return link(t('Link account on {}', new URL(address).hostname.replace(/^www\./, '')), address, 'small out');
+  } catch {
+    return false;
+  }
+}
 async function saveGames(games) {
   S.games = pending = games;
   render();
@@ -456,7 +450,7 @@ function notices() {
     return h('li', {}, picture(drops[0].image, 'pic'), h('div', {}, h('h3', {}, game),
       h('p', {}, t(drops.length > 1 ? '{} are ready to claim. Link your account {} to get them.' : '{} is ready to claim. Link your account {} to get it.',
         new Intl.ListFormat(local).format(drops.map(d => d.name)), timed('within', Math.min(...drops.map(d => d.until))))),
-      link(t('Link account'), drops[0].link_url, 'small')), close(drops.map(noticeId), game));
+      linkTo(drops[0].link_url)), close(drops.map(noticeId), game));
   });
   const fresh = news().map(e => h('li', {}, picture(cover(starOf(e)?.cover, 150), 'pic', true), h('div', {}, h('b', {}, said(e.text)),
     h('p', {}, `${day(e.at)}, ${hour(e.at)}`)), close([newsId(e)], said(e.text))));
@@ -690,7 +684,7 @@ function entry(c, page) {
       pic.title = `${d.name}, ${d.claimed ? t('claimed') : d.done ? t('{} of {} days done', d.done, d.times) : t('{} min', d.required)}`;
       return pic;
     }), drops.length > 8 && h('small', {}, t('and {} more', drops.length - 8))),
-    linkPage(c) !== page && link(t('Link account'), linkPage(c), 'small'));
+    linkPage(c) !== page && linkTo(linkPage(c)));
 }
 
 const opened = new Set();
@@ -707,7 +701,7 @@ function catalogRows() {
     const marks = [has(S.stars, game) && t('Favorite game'), !byList() && has(S.never, game) && t('Never mined'),
       list.some(c => c.skip || c.drops.some(d => d.skip)) && t('Partly left out')].filter(Boolean).join(', ');
     return h('li', {}, picture(cover(list[0].cover, 150), 'cover', true), h('h3', {}, game, marks && h('small', {}, marks)),
-      h('div', { class: 'tools' }, link(t('Link account'), page, 'small'), S.account && h('button', {
+      h('div', { class: 'tools' }, linkTo(page), S.account && h('button', {
         type: 'button', title: t('Options'), 'aria-label': `${t('Options')}: ${game}`, data: { key: 'options' + game }, onclick: () => {
           chosen = game;
           $('choice').showModal();

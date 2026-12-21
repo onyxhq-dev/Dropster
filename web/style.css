@@ -26,6 +26,7 @@ h3{font-size:17px;font-weight:700;letter-spacing:-.01em}
 .acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}
 .small{border-radius:999px;background:var(--low);padding:5px 12px;font-weight:600;white-space:nowrap;display:inline-block}
 .small:hover{background:var(--grip)}
+.small.out{white-space:normal;overflow-wrap:anywhere;border-radius:17px}
 .pic{display:block;object-fit:contain;border-radius:12px;background:var(--pic)}
 .fill{height:4px;border-radius:2px;background:var(--off);overflow:hidden}
 .fill i{display:block;height:100%;width:var(--p,0%);background:var(--ink)}
@@ -180,6 +181,10 @@ nav [aria-current] svg{color:var(--k)}
 .catalog h3,.catalog .tools{align-self:center}
 .catalog .tools{align-items:center}
 .catalog .tools button{margin-right:-8px}
+.catalog>li:has(.tools .out){grid-template-rows:minmax(31px,auto) auto 1fr}
+.catalog>li:has(.tools .out) .cover{grid-row:1/4}
+.catalog>li:has(.tools .out) :is(h3,.tools){grid-column:2/-1}
+.catalog>li:has(.tools .out) .tools{justify-content:space-between}
 .camp{grid-column:2/-1;display:grid;gap:12px}
 .camp .small{margin-top:6px}
 .camp details>div{margin-top:12px}
