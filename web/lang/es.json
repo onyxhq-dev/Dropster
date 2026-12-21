@@ -376,6 +376,7 @@
   "{} refused the message (status {})": "{} ha rechazado el mensaje (estado {})",
   "{} cannot be reached for messages": "No se puede contactar con {} para los mensajes",
   "The password needs at least 8 characters": "La contraseña necesita al menos 8 caracteres",
+  "The password can have at most 1000 characters": "La contraseña puede tener como máximo 1000 caracteres",
   "The password is set in the settings of the container": "La contraseña está puesta en los ajustes del contenedor",
   "Without a password this address does not open, because strangers or other websites could use it": "Sin contraseña esta dirección no se abre, porque desconocidos u otras páginas web podrían usarla",
   "The Twitch events could not be read for a day, Dropster may need an update": "Los eventos de Twitch no se han podido leer durante un día, puede que Dropster necesite una actualización"

@@ -53,6 +53,7 @@ const MOST: usize = 1000;
 const WAITING: usize = 64;
 const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
+const LONGEST: usize = 1000;
 const FAR: &str = "Without a password this address does not open, because strangers or other websites could use it";
 const ENDS: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -387,6 +388,9 @@ impl App {
             self.guard(false).and_then(|()| vault.remove(SAVED)).map(|()| None)
         } else if given.new.chars().count() < SHORTEST {
             return (StatusCode::CONFLICT, format!("The password needs at least {SHORTEST} characters"))
+                .into_response();
+        } else if given.new.chars().count() > LONGEST {
+            return (StatusCode::CONFLICT, format!("The password can have at most {LONGEST} characters"))
                 .into_response();
         } else {
             let mut body = vec![0; SALT];
@@ -1866,6 +1870,21 @@ mod tests {
             };
             assert!(all.starts_with(answer), "{start}: {all}");
             assert!(from.elapsed() >= Duration::from_millis(900), "{start}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_longer_than_the_sign_in_reads_is_refused() {
+        let p = page(&temp_dir(), None).await;
+        let long = "The password can have at most 1000 characters";
+        let over = p.change("", json!({"new": "\u{1f600}".repeat(1001)})).await;
+        assert_eq!(said(over).await, (409, long.into()));
+        assert_eq!(p.hello("").await["password"], "none");
+        let most = "\u{1f600}".repeat(1000);
+        cookie_of(&p.change("", json!({"new": most})).await);
+        assert_eq!(p.open(&most).await.status(), 200);
+        for name in LANGUAGES {
+            assert!(language(name)["said"][long].is_string(), "{name}");
         }
     }
 
