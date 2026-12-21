@@ -5,14 +5,15 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 use crate::campaign::{
-    CLAIM_TIME, Campaign, Game, Inventory, LONGEST_NAME, MOST_DROPS, MOST_MINUTES, Reward, TimedDrop, Worn, label,
-    picture, seconds, site,
+    CLAIM_TIME, Campaign, Game, Inventory, LONGEST_NAME, MOST_DROPS, MOST_LISTED, MOST_MINUTES, Reward, TimedDrop,
+    Worn, label, picture, seconds, site,
 };
 use crate::error::{Error, Result};
 
 pub const UNKNOWN: i64 = i64::MAX;
 const ROOM: usize = 8 << 20;
 const REWARD: usize = 100;
+const MOST_GATHERED: usize = 500_000;
 const MOST_TIMES: u32 = 1000;
 const MOST_HOURS: u32 = 366 * 24;
 
@@ -139,6 +140,7 @@ struct Badges<'a> {
     titled: HashMap<&'a str, HashMap<String, Shelf<'a>>>,
     timed: HashMap<&'a str, HashMap<u32, Shelf<'a>>>,
     room: Cell<usize>,
+    work: Cell<usize>,
 }
 
 impl<'a> Badges<'a> {
@@ -157,13 +159,15 @@ impl<'a> Badges<'a> {
                 long.entry(minutes).or_default().push((n, badge));
             }
         }
-        Badges { keyed, titled, timed, room: Cell::new(ROOM) }
+        Badges { keyed, titled, timed, room: Cell::new(ROOM), work: Cell::new(MOST_GATHERED) }
     }
 
     fn gather(&self, found: Vec<&Shelf<'a>>) -> Option<Vec<&'a RawBadge>> {
-        if found.iter().map(|shelf| shelf.len() * REWARD).sum::<usize>() > self.room.get() {
+        let count: usize = found.iter().map(|shelf| shelf.len()).sum();
+        if count * REWARD > self.room.get() {
             return None;
         }
+        self.work.set(self.work.get().checked_sub(count)?);
         let mut all: Shelf = found.into_iter().flatten().copied().collect();
         all.sort_by_key(|(n, _)| *n);
         Some(all.into_iter().map(|(_, badge)| badge).collect())
@@ -306,6 +310,10 @@ impl RawGroup {
 }
 
 pub fn parse_events(body: &[u8], badges: &[u8]) -> Result<Vec<Campaign>> {
+    counted(body, badges).map(|(events, _)| events)
+}
+
+fn counted(body: &[u8], badges: &[u8]) -> Result<(Vec<Campaign>, usize)> {
     let events: RawEvents = serde_json::from_slice(body).map_err(|_| Error::Data("event list"))?;
     let badges = match badges {
         b"" => Vec::new(),
@@ -313,7 +321,10 @@ pub fn parse_events(body: &[u8], badges: &[u8]) -> Result<Vec<Campaign>> {
     };
     let badges = readable(&badges, "badge list", |b| serde_json::from_str::<RawBadge>(b).ok())?;
     let badges = Badges::new(&badges);
-    readable(&events.campaigns, "event list", |e| serde_json::from_str::<RawEvent>(e).ok()?.read(&badges))
+    let mut events =
+        readable(&events.campaigns, "event list", |e| serde_json::from_str::<RawEvent>(e).ok()?.read(&badges))?;
+    events.truncate(MOST_LISTED);
+    Ok((events, MOST_GATHERED - badges.work.get()))
 }
 
 fn readable<T>(all: &[&RawValue], name: &'static str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>> {
@@ -740,6 +751,36 @@ pub(crate) mod tests {
         all["badges"].as_array_mut().unwrap().extend((0..5000).map(same));
         let all = parse_events(events.as_bytes(), all.to_string().as_bytes()).unwrap();
         assert_eq!(format!("{all:?}"), format!("{:?}", known()));
+    }
+
+    #[test]
+    fn many_events_of_one_name_do_not_gather_the_same_badges_again_and_again() {
+        let same = json!({"id": "e", "name": "", "startAt": time(0), "endAt": time(now() + DAY),
+            "rewards": [{"id": "r", "name": "x"}], "groups": [{"id": "", "rewardIds": ["r"], "requirement": {}}]});
+        let good = json!({"id": "good", "name": "Good", "startAt": time(0), "endAt": time(now() + DAY),
+            "rewards": [], "groups": []});
+        let mut all = vec![same; 200];
+        all.push(good);
+        let list = json!({"campaigns": all}).to_string();
+        let badge = json!({"setId": "", "versionId": "", "title": "x", "requirement": {"campaignId": "e"}});
+        let shelf = |count: usize| json!({"badges": vec![badge.clone(); count]}).to_string();
+        let (read, gathered) = counted(list.as_bytes(), shelf(83_800).as_bytes()).unwrap();
+        assert_eq!((read.len(), read[0].id.as_str()), (1, "good"));
+        assert!((83_800..=500_000).contains(&gathered), "{gathered}");
+        let (read, gathered) = counted(list.as_bytes(), shelf(84_000).as_bytes()).unwrap();
+        assert_eq!((read.len(), gathered), (1, 0));
+    }
+
+    #[test]
+    fn an_event_file_never_holds_more_than_five_times_what_an_account_keeps() {
+        let one = |n: usize| {
+            json!({"id": format!("e{n}"), "name": "E", "startAt": time(0), "endAt": time(now() + DAY),
+            "game": {"id": "g", "name": "G", "slug": if n == 0 { "s".repeat(LONGEST_NAME + 1) } else { "s".into() }},
+            "rewards": [], "groups": []})
+        };
+        let list = json!({"campaigns": (0..MOST_LISTED + 5).map(one).collect::<Vec<_>>()}).to_string();
+        let read = parse_events(list.as_bytes(), b"").unwrap();
+        assert_eq!((read.len(), read[0].game.slug.as_str(), read[1].game.slug.as_str()), (MOST_LISTED, "", "s"));
     }
 
     #[test]
