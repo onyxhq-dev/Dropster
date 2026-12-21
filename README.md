@@ -99,7 +99,7 @@ Copy the whole line, also the `=` at the end, and keep it in your password manag
 - After you turn it on, sign out and in again once and delete older backups, they still hold the old login in readable form. Only the first account keeps its games when it signs out, so save a copy of the others first under Settings, General.
 - The key is never shown and cannot be read back. Keep a copy somewhere else than the data folder. If it is lost, stop Dropster, empty the data folder, start, sign in again and choose your games again.
 - With a missing or wrong key Dropster mines nothing, changes nothing and says so on the page. With the right key everything goes on. The same happens with a damaged file: the page names it, put it back from a backup or delete it.
-- To change the key or to stop encrypting: under Settings, General save a copy for every account, stop Dropster, empty the data folder, set the new key or remove it, start, sign in again and restore the copies.
+- To change the key or to stop encrypting: under Settings, General save a copy for every account, stop Dropster, empty the data folder, set the new key or remove it, start, sign in again and restore the copies. A copy does not hold the address for messages, enter it again under Settings, Messages.
 
 <details><summary>More about the key</summary>
 
@@ -145,7 +145,7 @@ The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops
 
 ## Messages
 
-Under Settings, Messages you enter one address: a Discord webhook, or `https://ntfy.sh/` with a name nobody can guess for the ntfy app. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login.
+Under Settings, Messages you enter one address: a Discord webhook, or `https://ntfy.sh/` with a name nobody can guess for the ntfy app. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login. The address is not part of a backup, and a restore does not change it.
 
 ## Widget
 

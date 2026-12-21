@@ -44,7 +44,7 @@ const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 2_000_000;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
-const PRIVATE: [&str; 8] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden"];
+const PRIVATE: [&str; 9] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
 const MOST_ASKED: usize = 10;
 const MOST_SPOTS: usize = 20;
 const MOST_QUESTIONS: usize = 400;
@@ -1591,10 +1591,7 @@ impl Miner {
             return Err(wrong());
         }
         let new: Settings = serde_json::from_value(copy).map_err(|_| wrong())?;
-        if new.rest.as_ref().is_some_and(|r| !r.right())
-            || new.letters.as_ref().is_some_and(|l| l.host().is_none())
-            || !new.streamers.iter().all(|s| is_login(s))
-        {
+        if new.rest.as_ref().is_some_and(|r| !r.right()) || !new.streamers.iter().all(|s| is_login(s)) {
             return Err(wrong());
         }
         let old = std::mem::take(&mut self.store.settings);
@@ -1605,6 +1602,7 @@ impl Miner {
             hidden: old.hidden,
             redeem: old.redeem,
             paused: old.paused,
+            letters: old.letters,
             pick: None,
             awake: 0,
             games: clean(&new.games, MOST_GAMES),
@@ -2660,13 +2658,13 @@ mod tests {
     async fn a_backup_holds_the_wishes_and_no_login() {
         let mut t = Test::new(two_games(), &["Tarkov"]).await;
         t.say(wish(Wishes::Never, "Rust", true)).await.unwrap();
-        t.say(letters("https://ntfy.sh/t")).await.unwrap();
+        t.say(letters("https://user:pw@ntfy.sh/my-secret-topic")).await.unwrap();
         t.run(20 * MINUTE).await;
         let copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
-        for gone in ["login", "claimed", "pick", "paused", "told"] {
+        for gone in ["login", "claimed", "pick", "paused", "told", "letters"] {
             assert!(copy.get(gone).is_none(), "{gone}");
         }
-        assert!(!copy.to_string().contains(TOKEN));
+        assert!(!copy.to_string().contains(TOKEN) && !copy.to_string().contains("secret"));
         let mut t = Test::new(two_games(), &[]).await;
         t.say(Command::Restore { copy: copy.clone() }).await.unwrap();
         let s = t.state();
@@ -2674,7 +2672,7 @@ mod tests {
             (&s["games"], &s["never"], &s["mode"]),
             (&json!(["Tarkov"]), &json!(["Rust"]), &json!("priority_list"))
         );
-        assert_eq!((&s["notify"]["to"], t.miner.store.settings.login.as_deref()), (&json!("ntfy.sh"), Some("someone")));
+        assert_eq!((&s["notify"], t.miner.store.settings.login.as_deref()), (&Value::Null, Some("someone")));
         for wrong in [
             json!({}),
             json!([1]),
@@ -2689,6 +2687,25 @@ mod tests {
         t.say(Command::Restore { copy: evil }).await.unwrap();
         assert_eq!(t.miner.store.settings.login.as_deref(), Some("someone"));
         assert!(t.miner.store.settings.claimed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restore_keeps_the_address_for_messages_and_takes_none_from_the_file() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        let mut copy: Value = serde_json::from_str(&t.say(Command::Backup).await.unwrap()).unwrap();
+        copy["games"] = json!(["Tarkov"]);
+        copy["letters"] = json!({"address": "https://ntfy.sh/theirs", "about": ["claimed"], "lang": "en"});
+        t.say(Command::Restore { copy: copy.clone() }).await.unwrap();
+        assert_eq!((t.state()["games"].clone(), t.miner.store.settings.letters.clone()), (json!(["Tarkov"]), None));
+        t.say(letters("https://ntfy.sh/mine")).await.unwrap();
+        t.miner.mail.push_back(("waits".into(), String::new()));
+        copy["games"] = json!(["Rust", "Tarkov"]);
+        t.say(Command::Restore { copy }).await.unwrap();
+        let kept = t.miner.store.settings.letters.clone().unwrap();
+        assert_eq!((kept.address.as_str(), kept.about.len(), kept.lang.as_str()), ("https://ntfy.sh/mine", 4, "de"));
+        assert_eq!((t.state()["games"].clone(), t.miner.mail.len()), (json!(["Rust", "Tarkov"]), 1));
+        let saved = std::fs::read_to_string(t.dir.join("config/settings.json")).unwrap();
+        assert!(saved.contains("ntfy.sh/mine") && !saved.contains("theirs"));
     }
 
     #[tokio::test]

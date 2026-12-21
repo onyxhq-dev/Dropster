@@ -264,7 +264,7 @@
   "Color of the game": "Farbe des Spiels",
   "Own color": "Eigene Farbe",
   "Backup": "Sicherung",
-  "One file with the games, modes and settings of this account. Your Twitch login is not in it. The address for messages is, so keep the file to yourself.": "Eine Datei mit den Spielen, Modi und Einstellungen dieses Kontos. Deine Twitch-Anmeldung ist nicht drin. Die Adresse für Nachrichten schon, also behalte die Datei für dich.",
+  "One file with the games, modes and settings of this account. Your Twitch login and the address for messages are not in it, a restore leaves both as they are.": "Eine Datei mit den Spielen, Modi und Einstellungen dieses Kontos. Deine Twitch-Anmeldung und die Adresse für Nachrichten sind nicht drin, beim Wiederherstellen bleiben beide, wie sie sind.",
   "Save a copy": "Kopie speichern",
   "Restore": "Wiederherstellen",
   "Widget for dashboards": "Widget für Dashboards",

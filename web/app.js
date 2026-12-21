@@ -1275,7 +1275,7 @@ function generalPart() {
         ACCENTS.map(color => h('button', { type: 'button', css: { '--c': color }, title: color, 'aria-label': `${t('Accent color')} ${color}`, 'aria-pressed': String(accent === color), data: { key: 'paint' + color }, onclick: () => paint(color) })),
         h('label', { class: accent && !ACCENTS.includes(accent) ? 'own on' : 'own', title: t('Own color') }, icon('add'), h('input', { type: 'color', value: accent ?? '#8b5cf6', 'aria-label': t('Own color'), onchange: e => paint(e.currentTarget.value) })))),
     h('div', { class: 'block' }, h('h2', {}, t('Backup')),
-      h('p', { class: 'dim' }, t('One file with the games, modes and settings of this account. Your Twitch login is not in it. The address for messages is, so keep the file to yourself.')),
+      h('p', { class: 'dim' }, t('One file with the games, modes and settings of this account. Your Twitch login and the address for messages are not in it, a restore leaves both as they are.')),
       h('div', { class: 'acts' }, button(t('Save a copy'), saveCopy, 'act low'), button(t('Restore'), readCopy, 'act low'))),
     widgetKey && h('div', { class: 'block' }, h('h2', {}, t('Widget for dashboards')),
       h('p', { class: 'dim' }, t('Homepage, Home Assistant and others can read the current drop and the time left from this address. It only shows that, nothing can be changed with it.')),
