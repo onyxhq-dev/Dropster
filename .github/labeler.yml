@@ -12,7 +12,7 @@ docker:
       - any-glob-to-any-file: ['Dockerfile', '.dockerignore', 'unraid/**']
 workflows:
   - changed-files:
-      - any-glob-to-any-file: ['.github/workflows/**', '.github/labeler.yml']
+      - any-glob-to-any-file: ['.github/workflows/**', '.github/labeler.yml', '.github/dependabot.yml']
 documentation:
   - changed-files:
       - any-glob-to-any-file: ['*.md', 'LICENSE', '.github/*.webp', '.github/*.svg']
