@@ -232,6 +232,7 @@ pub struct Miner {
     asked: HashSet<String>,
     questions: usize,
     charged: usize,
+    wary: i64,
     calls: Option<mpsc::Receiver<Request>>,
     choose: Job,
     poll: Job,
@@ -299,6 +300,7 @@ impl Miner {
             asked: HashSet::new(),
             questions: 0,
             charged: 0,
+            wary: 0,
             calls: None,
             choose: Job::default(),
             poll: Job::default(),
@@ -994,6 +996,10 @@ impl Miner {
             Mode::EndingSoonest => (0, c.closes(now), 0),
             Mode::LowAvailability => (rank(c), c.spare(now), c.closes(now)),
         });
+        if self.wary > now {
+            let named = self.named();
+            order.sort_by_key(|c| !named.contains(&c.id));
+        }
         order.sort_by_key(|c| !self.by_hand(&c.id));
         order
     }
@@ -1347,6 +1353,9 @@ impl Miner {
         let enough = attempt.tried.len() >= TRIES;
         self.avoid.retain(|_, until| *until > now);
         self.avoid.insert(current.channel, now + ASIDE);
+        if !self.named().contains(&current.campaign) {
+            self.wary = now + ASIDE;
+        }
         if enough && let Some(campaign) = self.campaign(&current.campaign).cloned() {
             self.set_aside(now, &campaign);
         }
@@ -4300,6 +4309,25 @@ mod tests {
         }
         assert!(t.miner.asked.len() <= 306, "{}", t.miner.asked.len());
         assert!(questions(&t) <= 37 * (MOST_QUESTIONS + 30), "{}", questions(&t));
+    }
+
+    #[tokio::test]
+    async fn campaigns_that_twitch_does_not_know_cannot_hold_many_channels_either() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 48, &[("r1", 240)]);
+        world.channel("rust_one", "Rust");
+        for n in 0..60 {
+            let ghost = world.campaign(&format!("ghost{n}"), "Chess", 47, &[(&format!("g{n}"), 5)]);
+            (ghost.made_up, ghost.badges) = (true, true);
+            ghost.allowed = (0..8).map(|m| format!("big{m}")).collect();
+        }
+        for m in 0..8 {
+            world.channel(&format!("big{m}"), "Chess");
+        }
+        let mut t = automatic(world).await;
+        t.run(4 * HOUR + 45 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("r1")), "{}", t.noted("Watching rust_one"));
+        assert!((1..=4).contains(&t.noted("No progress on big")), "{}", t.noted("No progress on big"));
     }
 
     #[tokio::test]
