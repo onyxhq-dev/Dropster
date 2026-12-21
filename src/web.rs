@@ -9,7 +9,7 @@ use aws_lc_rs::{constant_time, hmac};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::extract::{ConnectInfo, Path as Part, RawQuery, Request as HttpRequest, State};
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -49,6 +49,7 @@ const SILENCE: i64 = 10 * 60;
 pub const SLOW: Duration = Duration::from_secs(30);
 const PLACES: usize = 256;
 const SHARE: usize = 64;
+const MOST: usize = 1000;
 const WAITING: usize = 64;
 const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
@@ -80,9 +81,16 @@ pub struct Web {
     pub slow: Duration,
 }
 
+#[derive(Default)]
+struct Kept {
+    secret: Vec<u8>,
+    floor: i64,
+    ended: Vec<(i64, u64)>,
+}
+
 struct App {
     door: Mutex<Option<Arc<Door>>>,
-    secret: Vec<u8>,
+    kept: Mutex<Kept>,
     turn: tokio::sync::Mutex<()>,
     ended: watch::Sender<()>,
     web: Web,
@@ -125,15 +133,30 @@ impl IntoResponse for Opened {
     }
 }
 
-fn secret(vault: &Vault) -> Result<Vec<u8>> {
-    let path = vault.root.join(KEY);
-    let mut secret = vault.read(&path)?.unwrap_or_default();
-    if secret.len() != 32 {
-        secret = vec![0; 32];
-        getrandom::fill(&mut secret).expect("the system has random numbers");
-        vault.write(&path, &secret)?;
+impl Kept {
+    fn read(vault: &Vault) -> Result<Kept> {
+        let path = vault.root.join(KEY);
+        let body = vault.read(&path)?.unwrap_or_default();
+        let number = |part: &[u8]| i64::from_be_bytes(part.try_into().unwrap_or_default());
+        let Some((secret, rest)) = body.split_at_checked(32) else {
+            let mut kept = Kept { secret: vec![0; 32], ..Kept::default() };
+            getrandom::fill(&mut kept.secret).expect("the system has random numbers");
+            vault.write(&path, &kept.body())?;
+            return Ok(kept);
+        };
+        let (floor, rest) = rest.split_at_checked(8).unwrap_or_default();
+        let ended = rest.chunks_exact(16).map(|one| (number(&one[..8]), number(&one[8..]) as u64)).collect();
+        Ok(Kept { secret: secret.to_vec(), floor: number(floor), ended })
     }
-    Ok(secret)
+
+    fn goes_on(&self, one: &(i64, u64)) -> bool {
+        one.0 - DAYS * 86400 > self.floor && !self.ended.contains(one)
+    }
+
+    fn body(&self) -> Vec<u8> {
+        let ended = self.ended.iter().flat_map(|(ends, id)| [ends.to_be_bytes(), id.to_be_bytes()]).flatten();
+        self.secret.iter().copied().chain(self.floor.to_be_bytes()).chain(ended).collect()
+    }
 }
 
 async fn stretched(salt: Vec<u8>, password: String) -> [u8; 32] {
@@ -201,14 +224,17 @@ impl Door {
     }
 
     fn cookie(&self, now: i64) -> String {
-        let ends = (now + DAYS * 86400).to_string();
-        format!("{ends}.{}", self.sign(&ends))
+        let mut id = [0; 8];
+        getrandom::fill(&mut id).expect("the system has random numbers");
+        let text = format!("{}.{:016x}", now + DAYS * 86400, u64::from_be_bytes(id));
+        format!("{text}.{}", self.sign(&text))
     }
 
-    fn knows(&self, cookie: &str, now: i64) -> bool {
-        cookie
-            .split_once('.')
-            .is_some_and(|(ends, hex)| self.signed(ends, hex) && ends.parse::<i64>().is_ok_and(|ends| now < ends))
+    fn knows(&self, cookie: &str, now: i64) -> Option<(i64, u64)> {
+        let (text, hex) = cookie.rsplit_once('.')?;
+        let ends = text.split('.').next()?.parse().ok().filter(|ends| now < *ends)?;
+        let id = u64::from_str_radix(hex.get(..16)?, 16).ok()?;
+        self.signed(text, hex).then_some((ends, id))
     }
 }
 
@@ -266,14 +292,44 @@ impl App {
         self.door().is_some_and(|door| matches!(door.mode, Mode::None)) && !at_home(request)
     }
 
+    fn sessions(&self, door: &Door, headers: &HeaderMap) -> Vec<(i64, u64)> {
+        let cookies = headers.get_all(header::COOKIE).iter().filter_map(|c| c.to_str().ok());
+        let ours = cookies.flat_map(|c| c.split(';')).filter_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='));
+        let kept = self.kept.lock().expect("never held while something fails");
+        ours.filter_map(|c| door.knows(c, now())).filter(|one| kept.goes_on(one)).collect()
+    }
+
     fn signed_in(&self, request: &HttpRequest) -> bool {
-        let cookies = request.headers().get_all(header::COOKIE).iter().filter_map(|c| c.to_str().ok());
-        let mut ours =
-            cookies.flat_map(|c| c.split(';')).filter_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='));
         self.door().is_some_and(|door| match door.mode {
             Mode::None => at_home(request),
-            _ => ours.any(|c| door.knows(c, now())),
+            _ => !self.sessions(&door, request.headers()).is_empty(),
         })
+    }
+
+    fn lock(&self, headers: &HeaderMap) -> Result<()> {
+        let (Some(door), now) = (self.door(), now()) else {
+            return Ok(());
+        };
+        let ours = self.sessions(&door, headers);
+        if ours.is_empty() {
+            return Ok(());
+        }
+        let mut kept = self.kept.lock().expect("never held while something fails");
+        kept.ended.retain(|(ends, _)| *ends > now);
+        kept.ended.extend(ours);
+        if kept.ended.len() > MOST {
+            (kept.floor, kept.ended) = (now, vec![]);
+        }
+        let saved = self.web.crew.vault.write(&self.web.crew.vault.root.join(KEY), &kept.body());
+        drop(kept);
+        self.ended.send_replace(());
+        saved
+    }
+
+    fn goes_on(&self, door: &Arc<Door>, sessions: &[(i64, u64)]) -> bool {
+        let kept = self.kept.lock().expect("never held while something fails");
+        let open = sessions.is_empty() || sessions.iter().any(|one| kept.goes_on(one));
+        open && self.door().is_some_and(|now| Arc::ptr_eq(&now, door))
     }
 
     async fn tell(&self, seat: u32, command: Command) -> Response {
@@ -321,7 +377,10 @@ impl App {
             vault.write(&path, &body).map(|()| Some(body))
         };
         let door = match saved {
-            Ok(saved) => Arc::new(Door::new(&self.secret, None, saved)),
+            Ok(saved) => {
+                let secret = &self.kept.lock().expect("never held while something fails").secret;
+                Arc::new(Door::new(secret, None, saved))
+            }
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         };
         let answer = if removes { cookie("", 0) } else { cookie(&door.cookie(now()), DAYS * 86400) };
@@ -336,17 +395,17 @@ type Shared = State<Arc<App>>;
 pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, SocketAddr>, &'static str)> {
     let vault = &web.crew.vault;
     let fixed = web.password.as_deref().filter(|p| !p.is_empty());
-    let (mut secret, mut door) = (vec![], None);
+    let (mut kept, mut door) = (Kept::default(), None);
     if vault.closed.is_none() {
-        secret = self::secret(vault)?;
+        kept = Kept::read(vault)?;
         let saved = if fixed.is_some() { None } else { vault.read(&vault.root.join(SAVED))? };
-        door = Some(Arc::new(Door::new(&secret, fixed, saved)));
+        door = Some(Arc::new(Door::new(&kept.secret, fixed, saved)));
     }
     let mode = door.as_ref().map_or("none", |door| door.name());
     let mut hasher = DefaultHasher::new();
     (FILES, VERSION).hash(&mut hasher);
     let (turn, ended, build) = (Default::default(), watch::channel(()).0, format!("{:x}", hasher.finish()));
-    let app = Arc::new(App { door: Mutex::new(door), secret, turn, ended, web, build });
+    let app = Arc::new(App { door: Mutex::new(door), kept: Mutex::new(kept), turn, ended, web, build });
     let inside = Router::new()
         .route("/api/state/{seat}", get(state))
         .route("/api/command/{seat}", post(command))
@@ -532,8 +591,11 @@ async fn password(State(app): Shared, Json(given): Json<Change>) -> Response {
     lasting(async move { app.change(given).await }).await
 }
 
-async fn close() -> Response {
-    cookie("", 0)
+async fn close(State(app): Shared, headers: HeaderMap) -> Response {
+    match app.lock(&headers) {
+        Ok(()) => cookie("", 0),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn command(State(app): Shared, Part(seat): Part<u32>, Json(command): Json<Command>) -> Response {
@@ -561,18 +623,24 @@ async fn login_file(State(app): Shared, Part(seat): Part<u32>, file: Bytes) -> R
     }
 }
 
-async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
-    let Some(mut page) = app.web.crew.state(seat) else {
+async fn state(State(app): Shared, Part(seat): Part<u32>, headers: HeaderMap) -> Response {
+    let (Some(mut page), Some(door)) = (app.web.crew.state(seat), app.door()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let (mut people, ended) = (app.web.crew.people.subscribe(), app.ended.subscribe());
     page.mark_changed();
     people.mark_changed();
-    let stream = unfold((page, people, ended), |(mut page, mut people, mut ended)| async move {
+    let who = (app.clone(), app.sessions(&door, &headers), door);
+    let stream = unfold((page, people, ended, who), |(mut page, mut people, mut ended, who)| async move {
         loop {
             let event = tokio::select! {
                 biased;
-                _ = ended.changed() => return None,
+                _ = ended.changed() => {
+                    if who.0.goes_on(&who.2, &who.1) {
+                        continue;
+                    }
+                    return None;
+                }
                 changed = people.changed() => {
                     changed.ok()?;
                     let all: Vec<Value> = people.borrow_and_update().iter().map(|(id, p)| json!({"id": id, "person": p})).collect();
@@ -587,7 +655,7 @@ async fn state(State(app): Shared, Part(seat): Part<u32>) -> Response {
                     Event::default().data(text)
                 }
             };
-            return Some((Ok::<_, Infallible>(event), (page, people, ended)));
+            return Some((Ok::<_, Infallible>(event), (page, people, ended, who)));
         }
     });
     ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())).into_response()
@@ -1188,8 +1256,63 @@ mod tests {
         };
         let ends = (now() + 1000).to_string();
         let p = page(&dir, Some("one")).await;
-        assert!(p.signed_in(&format!("dropster={ends}.{}", hex(&ends))).await);
+        let cookie = format!("dropster={ends}.{}", hex(&ends));
+        assert!(p.signed_in(&cookie).await);
         assert_eq!(p.get(&format!("/api/widget/1?key={}", hex(WIDGET))).send().await.unwrap().status(), 200);
+        assert_eq!(p.post("/api/close", "").header("cookie", &cookie).send().await.unwrap().status(), 200);
+        assert!(!p.signed_in(&cookie).await && !page(&dir, Some("one")).await.signed_in(&cookie).await);
+        assert_eq!(p.get(&format!("/api/widget/1?key={}", hex(WIDGET))).send().await.unwrap().status(), 200);
+    }
+
+    #[tokio::test]
+    async fn locking_a_browser_ends_its_session_and_no_other() {
+        for key in [None, Some(KEY)] {
+            let dir = temp_dir();
+            let p = page_with(Vault::open(&dir, key), Some("one")).await;
+            let (mine, other) = (p.cookie("one").await, p.cookie("one").await);
+            assert_ne!(mine, other);
+            let widget = p.hello(&mine).await["widget"].clone();
+            let open = |cookie: String| async {
+                let mut stream = p.get("/api/state/1").header("cookie", cookie).send().await.unwrap();
+                assert!(stream.chunk().await.unwrap().unwrap().starts_with(b"event: people"));
+                stream
+            };
+            let (mut ended, mut stays) = (open(mine.clone()).await, open(other.clone()).await);
+            let closed = p.post("/api/close", "").header("cookie", &mine).send().await.unwrap();
+            let sent = closed.headers()["set-cookie"].to_str().unwrap();
+            assert!(closed.status() == 200 && sent.contains("Max-Age=0") && !sent.contains("Secure"), "{sent}");
+            assert!(!p.signed_in(&mine).await && p.signed_in(&other).await);
+            assert_eq!(p.get("/api/state/1").header("cookie", &mine).send().await.unwrap().status(), 401);
+            assert!(ended.chunk().await.unwrap().is_none());
+            p.state.send_replace("{\"n\":1}".into());
+            assert_eq!(&stays.chunk().await.unwrap().unwrap()[..], b"data: {\"n\":1}\n\n");
+            assert_eq!(p.hello(&other).await["widget"], widget);
+            assert_eq!(files(&dir).iter().all(|(_, body)| body.starts_with(b"DROPSTER")), key.is_some());
+            let p = page_with(Vault::open(&dir, key), Some("one")).await;
+            assert!(!p.signed_in(&mine).await && p.signed_in(&other).await);
+            assert_eq!(p.hello(&other).await["widget"], widget);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_of_locked_browsers_has_a_limit() {
+        let dir = temp_dir();
+        let p = page(&dir, Some("one")).await;
+        let (first, other) = (p.cookie("one").await, p.cookie("one").await);
+        let lock = |cookie: String| async {
+            assert_eq!(p.post("/api/close", "").header("cookie", cookie).send().await.unwrap().status(), 200);
+        };
+        lock(first.clone()).await;
+        assert!(p.signed_in(&other).await);
+        for _ in 0..MOST {
+            lock(p.cookie("one").await).await;
+        }
+        assert!(std::fs::read(dir.join(super::KEY)).unwrap().len() <= 40 + 16 * MOST);
+        assert!(!p.signed_in(&first).await && !p.signed_in(&other).await);
+        sleep(Duration::from_millis(1100)).await;
+        let new = p.cookie("one").await;
+        assert!(p.signed_in(&new).await && page(&dir, Some("one")).await.signed_in(&new).await);
+        assert!(!page(&dir, Some("one")).await.signed_in(&first).await);
     }
 
     #[tokio::test]
@@ -1243,7 +1366,10 @@ mod tests {
         }
         let door = Door::new(b"secret", Some("one"), None);
         let cookie = door.cookie(1000);
-        assert!(door.knows(&cookie, 1000 + DAYS * 86400 - 1) && !door.knows(&cookie, 1000 + DAYS * 86400));
+        assert!(
+            door.knows(&cookie, 1000 + DAYS * 86400 - 1).is_some()
+                && door.knows(&cookie, 1000 + DAYS * 86400).is_none()
+        );
     }
 
     #[tokio::test]
