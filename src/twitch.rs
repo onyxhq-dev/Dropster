@@ -38,6 +38,7 @@ const SEARCH: &str = "query Search($name: String!) { near: searchUsers(userQuery
 const MOST_FOUND: usize = 8;
 const STANDING: &str = "query Events($login: String!) { currentUser { selectedBadge { setID version } inventory { viewerRewardDropCampaignsInProgress { id rewardGroups { id self { status currentMinutesWatched grantCount nextEligibleAt currentWindow { expiresAt } } } } completedRewardCampaigns { id } } } channelViewer(userLogin: $login, channelLogin: $login) { earnedBadges { setID version } } }";
 const MOST_LOGINS: usize = 100;
+const MOST_POINTS: i64 = 100_000;
 
 const GQL: &str = "https://gql.twitch.tv/gql";
 const LIST: &str = "https://api.twitch-alerts.com/drops/campaigns";
@@ -195,7 +196,9 @@ impl Twitch {
         let body = json!({"operationName": "OpenChest", "query": OPEN_CHEST, "variables": input});
         let answer = self.ask("OpenChest", body).await?;
         let after = answer["data"]["claimCommunityPoints"]["currentPoints"].as_i64();
-        Ok(after.zip(points["balance"].as_i64()).map_or(0, |(after, before)| after.saturating_sub(before).max(0)))
+        Ok(after
+            .zip(points["balance"].as_i64())
+            .map_or(0, |(after, before)| after.saturating_sub(before).clamp(0, MOST_POINTS)))
     }
 
     pub async fn codes(&self) -> Result<Vec<Voucher>> {
@@ -943,6 +946,6 @@ mod tests {
             assert!(twitch.live("one").await.unwrap().is_none(), "{odd}");
         }
         let chest = r#"{"data":{"channel":{"id":"c","self":{"communityPoints":{"balance":-5,"availableClaim":{"id":"x"}}}},"claimCommunityPoints":{"currentPoints":9223372036854775807}}}"#;
-        assert_eq!(Twitch::new(says(chest), account()).open_chest("one").await.unwrap(), i64::MAX);
+        assert_eq!(Twitch::new(says(chest), account()).open_chest("one").await.unwrap(), MOST_POINTS);
     }
 }
