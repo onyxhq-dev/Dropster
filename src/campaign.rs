@@ -413,15 +413,19 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
             *uses.entry(reward.id.clone()).or_default() += 1;
         }
     }
+    let mut mine: HashMap<&str, &Campaign> = HashMap::new();
+    for known in &inventory.campaigns {
+        mine.entry(&known.id).or_insert(known);
+    }
     for campaign in &mut list {
         if campaign.event {
-            if let Some(known) = inventory.campaigns.iter().find(|c| c.id == campaign.id) {
-                *campaign = known.clone();
+            if let Some(known) = mine.get(campaign.id.as_str()) {
+                *campaign = (*known).clone();
             }
             continue;
         }
         campaign.linked = links.get(&campaign.id).copied();
-        match inventory.campaigns.iter().find(|c| c.id == campaign.id) {
+        match mine.get(campaign.id.as_str()) {
             Some(known) => {
                 campaign.linked = known.linked.or(campaign.linked);
                 for drop in &mut campaign.drops {
@@ -438,14 +442,20 @@ pub fn merge(mut list: Vec<Campaign>, inventory: &Inventory, links: &HashMap<Str
             }
         }
     }
+    let mut listed: HashSet<String> = list.iter().map(|c| c.id.clone()).collect();
+    let mut slugs: HashMap<String, String> = HashMap::new();
+    for campaign in &list {
+        slugs.entry(campaign.game.id.clone()).or_insert_with(|| campaign.game.slug.clone());
+    }
     for known in &inventory.campaigns {
-        if !list.iter().any(|c| c.id == known.id) {
+        if listed.insert(known.id.clone()) {
             let mut campaign = known.clone();
             if campaign.game.slug.is_empty()
-                && let Some(same) = list.iter().find(|c| c.game.id == campaign.game.id)
+                && let Some(same) = slugs.get(&campaign.game.id)
             {
-                campaign.game.slug = same.game.slug.clone();
+                campaign.game.slug = same.clone();
             }
+            slugs.entry(campaign.game.id.clone()).or_insert_with(|| campaign.game.slug.clone());
             list.push(campaign);
         }
     }
@@ -1076,5 +1086,15 @@ pub(crate) mod tests {
         assert_eq!(all[0].allowed, ["good_one", "fine2"]);
         let live: Vec<&str> = all[0].live.iter().map(|c| c.login.as_str()).collect();
         assert_eq!((live.len(), live[0], live[99]), (100, "live149", "live50"));
+    }
+
+    #[test]
+    fn long_lists_and_long_inventories_are_joined_in_one_pass() {
+        let list = parse_list(LIST).unwrap();
+        let copies = |of: &Campaign| -> Vec<Campaign> {
+            (0..30_000).map(|n| Campaign { id: format!("{}-{n}", of.id), ..of.clone() }).collect()
+        };
+        let (long, mine) = (copies(&list[0]), Inventory { campaigns: copies(&list[1]), awards: HashMap::new() });
+        assert_eq!(merge(long, &mine, &HashMap::new()).len(), 60_000);
     }
 }
