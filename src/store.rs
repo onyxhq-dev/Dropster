@@ -22,6 +22,7 @@ const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
 const SKIPS: usize = 500;
 const TEXT: usize = 300;
+const ID: usize = 200;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +61,7 @@ impl Settings {
             rest.days.dedup();
         }
         self.rest.take_if(|rest| !rest.right());
+        self.skip.retain(|id, _| id.len() <= ID);
         if self.skip.len() > SKIPS {
             let mut ends: Vec<i64> = self.skip.values().copied().collect();
             ends.sort_unstable();
@@ -266,7 +268,8 @@ impl Store {
 }
 
 fn short(text: &str) -> String {
-    let plain = |c: char| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c };
+    let marks = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let plain = |c: char| if c.is_control() || marks(c) { ' ' } else { c };
     text.chars().take(TEXT).map(plain).collect()
 }
 
@@ -517,6 +520,28 @@ mod tests {
         let old = format!(r#"[{{"at":1,"kind":"info","text":"a\nb {}"}}]"#, "x".repeat(5000));
         crate::vault::tests::put(dir.join("logs/activity.json"), old.as_bytes()).unwrap();
         assert!(open(&dir).unwrap().activity[0].text.starts_with("a\nb xxx"));
+    }
+
+    #[test]
+    fn a_skip_with_an_over_long_name_is_not_kept() {
+        let dir = temp_dir();
+        let mut store = open(&dir).unwrap();
+        store.settings.skip = (0..500).map(|n| (format!("k{n}{}", "A".repeat(2000)), i64::MAX)).collect();
+        store.settings.skip.insert("a".repeat(200), 5);
+        store.save().unwrap();
+        assert_eq!(store.settings.skip.keys().collect::<Vec<_>>(), [&"a".repeat(200)]);
+        assert!(std::fs::metadata(dir.join("config/settings.json")).unwrap().len() < 2_000);
+    }
+
+    #[test]
+    fn marks_that_turn_the_reading_direction_are_noted_as_spaces() {
+        let dir = temp_dir();
+        let mut store = open(&dir).unwrap();
+        let marks = "\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+        store.note(0, Kind::Info, &format!("Watching one for a{marks}b \u{5e9}\u{644}"));
+        store.note_claim(1, &format!("a{marks}b"), "Rust", "");
+        assert_eq!(store.activity[1].text, format!("Watching one for a{}b \u{5e9}\u{644}", " ".repeat(11)));
+        assert_eq!(store.activity[0].text, format!("Claimed a{}b (Rust)", " ".repeat(11)));
     }
 
     #[test]
