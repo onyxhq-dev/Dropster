@@ -263,6 +263,14 @@ struct RawAward {
 }
 
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
+pub const MOST_DROPS: usize = 500;
+pub const MOST_MINUTES: u32 = 100_000;
+
+const LONGEST_NAME: usize = 300;
+
+pub(crate) fn label(name: &str) -> String {
+    name.chars().take(LONGEST_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
 
 pub(crate) fn picture(address: Option<String>) -> String {
     address.filter(|a| a.starts_with(PICTURES) && a.bytes().all(|b| b.is_ascii_graphic())).unwrap_or_default()
