@@ -204,18 +204,13 @@ impl RawEvent {
         let mut places: Vec<Game> = Vec::new();
         let mut seen = HashSet::new();
         let mut drops = Vec::new();
-        let room = badges.room.get();
         for mut group in self.groups {
             for place in group.categories.take().unwrap_or_default() {
                 if seen.insert(place.id.clone()) {
                     places.push(place.read());
                 }
             }
-            let Some(drop) = group.read(&self.id, starts_at, ends_at, badges, &prizes) else {
-                badges.room.set(room);
-                return None;
-            };
-            drops.push(drop);
+            drops.push(group.read(&self.id, starts_at, ends_at, badges, &prizes)?);
         }
         Some(Campaign {
             id: self.id,
@@ -248,7 +243,7 @@ impl RawGroup {
         let image = picture(prizes.iter().find_map(|r| r.thumbnail_url.clone()));
         let link = |r: &RawPrize| r.redemption_url.as_ref().map_or(0, String::len);
         let size = |r: &&RawPrize| REWARD + image.len() + r.id.len() + r.name.len() + link(r);
-        let room = badges.room.get().checked_sub(prizes.iter().map(size).sum())?;
+        badges.room.set(badges.room.get().checked_sub(prizes.iter().map(size).sum())?);
         let needs = self.requirement;
         let required = needs.required_minutes.unwrap_or(0);
         let paid = [needs.required_subs, needs.required_turbo_subs, needs.required_events];
@@ -262,7 +257,7 @@ impl RawGroup {
             inside = badges.gather(takes.into_iter().collect())?;
         }
         let size = |b: &&RawBadge| REWARD + image.len() + b.set_id.len() + b.version_id.len() + b.title.len();
-        badges.room.set(room.checked_sub(inside.iter().map(size).sum())?);
+        badges.room.set(badges.room.get().checked_sub(inside.iter().map(size).sum())?);
         let before = match inside[..] {
             [badge] => badge.requirement.as_ref().and_then(|r| r.evolves_from.as_ref()),
             _ => None,
@@ -814,5 +809,28 @@ pub(crate) mod tests {
         inventory.read_events(&answer, &known, "42", now());
         inventory.read_events(&answer, &known, "42", now());
         assert_eq!(inventory.campaigns.iter().map(|c| c.drops.len()).sum::<usize>(), 120_000);
+    }
+
+    #[test]
+    fn rewards_of_an_event_that_is_left_out_still_use_up_their_room() {
+        let event = |id: &str, prize: &str, ids: usize, groups: usize| {
+            json!({"id": id, "name": id, "startAt": time(0), "endAt": time(now() + DAY),
+            "rewards": [{"id": "r", "name": prize}],
+            "groups": vec![json!({"id": "", "rewardIds": vec!["r"; ids], "requirement": {}}); groups]})
+        };
+        let read = |all: &[&Value], badges: &Value| {
+            let list = json!({ "campaigns": all }).to_string();
+            let read = parse_events(list.as_bytes(), badges.to_string().as_bytes()).unwrap();
+            read.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+        };
+        let long = "x".repeat(300);
+        let (twice, once, small) =
+            (event("twice", &long, 20_000, 2), event("once", &long, 20_000, 1), event("small", "", 0, 0));
+        let (held, last) = (event("held", "y", 2000, 1), event("last", "y", 2000, 1));
+        let badge = json!({"setId": "", "versionId": "", "title": "y", "requirement": {"campaignId": "held"}});
+        let badges = json!({"badges": vec![badge; 4000]});
+        assert_eq!(read(&[&once, &last, &small], &badges), ["once", "last", "small"]);
+        assert_eq!(read(&[&twice, &once, &small], &badges), ["small"]);
+        assert_eq!(read(&[&once, &held, &last, &small], &badges), ["once", "small"]);
     }
 }
