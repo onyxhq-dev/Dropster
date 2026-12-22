@@ -1951,8 +1951,12 @@ impl Miner {
     }
 }
 
+fn folded(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars().flat_map(char::to_lowercase).map(|c| if c == '\u{3c2}' { '\u{3c3}' } else { c })
+}
+
 fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    folded(a).eq(folded(b)) && a.to_lowercase() == b.to_lowercase()
 }
 
 fn clean(names: &[String], most: usize) -> Vec<String> {
@@ -4653,5 +4657,17 @@ mod tests {
         let mut t = Test::new(world, &["Rust"]).await;
         t.run(20 * MINUTE).await;
         assert!(t.world(|w| w.claimed.contains("r1")), "{}", t.idle());
+    }
+
+    #[test]
+    fn names_are_the_same_whatever_their_case_in_every_script() {
+        let pairs = [
+            ("Rust", "rUST"),
+            ("Pok\u{e9}mon", "POK\u{c9}MON"),
+            ("\u{39f}\u{394}\u{39f}\u{3a3}", "\u{3bf}\u{3b4}\u{3bf}\u{3c2}"),
+        ];
+        assert!(pairs.iter().chain(&[("\u{212a}", "k"), ("", "")]).all(|(a, b)| same(a, b) && same(b, a)));
+        let others = [("Rust", "Rusty"), ("Rust", "Rost"), ("\u{130}", "i"), ("\u{3c3}", "\u{3c2}"), ("a", "")];
+        assert!(others.iter().all(|(a, b)| !same(a, b) && !same(b, a)));
     }
 }
