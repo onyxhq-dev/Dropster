@@ -37,6 +37,7 @@ let widgetKey;
 let encrypted;
 let guarded;
 let asking = null;
+let newest = null;
 let plans = null;
 let stats = null;
 let chart = 'drops';
@@ -454,8 +455,11 @@ function notices() {
   });
   const fresh = news().map(e => h('li', {}, picture(cover(starOf(e)?.cover, 150), 'pic', true), h('div', {}, h('b', {}, said(e.text)),
     h('p', {}, `${day(e.at)}, ${hour(e.at)}`)), close([newsId(e)], said(e.text))));
+  const update = newest && h('li', {}, picture('/app.png', 'pic'), h('div', {}, h('b', {}, t('Dropster {} is out', newest)),
+    h('p', {}, t('You have {}. Update the container to get it.', S.version)),
+    link(t('What is new'), `https://github.com/onyxhq-dev/Dropster/releases/tag/v${newest}`, 'small out')));
   return [h('div', { class: 'top' }, h('h2', {}, t('Notifications')),
-    rows.length + fresh.length > 1 && button(t('Delete all'), () => hide(notes()), 'act low')), rows.length + fresh.length ? h('ul', {}, rows, fresh)
+    rows.length + fresh.length > 1 && button(t('Delete all'), () => hide(notes()), 'act low')), update || rows.length + fresh.length ? h('ul', {}, update, rows, fresh)
     : h('p', { class: 'empty' }, t('Nothing needs you right now. Finished drops that wait for a linked account show up here.'))];
 }
 
@@ -494,7 +498,7 @@ async function hide(ids) {
 const starOf = e => (catalog ?? S.campaigns).find(c => e.text.includes(` for ${c.game}: `));
 let seen = JSON.parse(localStorage.getItem('seen') ?? '[]');
 function bell() {
-  const all = notes().map(id => `${seat}|${id}`);
+  const all = [...notes().map(id => `${seat}|${id}`), ...(newest ? [`version ${newest}`] : [])];
   if (isOpen('notices') && all.some(id => !seen.includes(id))) {
     seen = [...new Set([...seen, ...all])].slice(-200);
     localStorage.setItem('seen', JSON.stringify(seen));
@@ -1359,7 +1363,7 @@ function render() {
   }
   slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
-  draw('notices', [held(), news(), catalogAt, new Date().toDateString()], notices);
+  draw('notices', [held(), news(), newest, S.version, catalogAt, new Date().toDateString()], notices);
   draw('people', [people, seat, name()], accounts);
   bell();
   if ($('choice').open) draw('choice', [chosen, catalogAt, S.stars, S.never, S.mode], choice);
@@ -1494,6 +1498,14 @@ function connected(yes) {
   $('offline').hidden = yes;
 }
 
+function lookUp() {
+  fetch('/api/newest').then(answer => answer.ok && answer.json()).then(found => {
+    newest = found;
+    render();
+  }).catch(() => {});
+}
+setInterval(lookUp, 6 * 3600 * 1000);
+
 async function start() {
   let hello;
   try {
@@ -1512,6 +1524,7 @@ async function start() {
   encrypted = hello.encrypted;
   guarded = hello.password;
   if ((asking === 'add') !== (guarded === 'none')) asking = null;
+  lookUp();
   source?.close();
   source = new EventSource(`/api/state/${seat}`);
   source.addEventListener('people', e => {
