@@ -273,7 +273,7 @@ const MOST_LIVE: usize = 100;
 
 pub(crate) const LONGEST_NAME: usize = 300;
 const LONGEST_ADDRESS: usize = 500;
-const MOST_AFTER: usize = 50;
+const MOST_AFTER: usize = 10;
 
 pub(crate) fn label(name: &str) -> String {
     name.chars().take(LONGEST_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
@@ -1122,7 +1122,7 @@ pub(crate) mod tests {
         let waits = |n: usize| {
             changed(|c| c["drops"][0]["preconditionDrops"] = (0..n).map(|n| json!({"id": n.to_string()})).collect())
         };
-        assert_eq!((waits(50).len(), waits(50)[0].drops[0].after.len(), waits(51).len()), (9, 50, 8));
+        assert_eq!((waits(10).len(), waits(10)[0].drops[0].after.len(), waits(11).len()), (9, 10, 8));
     }
     #[test]
     fn channels_of_the_list_need_a_real_twitch_name() {

@@ -4501,7 +4501,7 @@ mod tests {
         let all: Vec<Value> = (0..40).map(|n| json!({"id": format!("d{n}")})).collect();
         let drop = |n: usize| {
             json!({"id": format!("d{n}"), "name": "x\ny".repeat(9000), "startAt": time(-1), "endAt": time(900),
-            "requiredMinutes": 4_000_000_000u32, "preconditionDrops": all, "rewards": [{"id": "r", "kind": "BADGE"}]})
+            "requiredMinutes": 4_000_000_000u32, "preconditionDrops": all[..10], "rewards": [{"id": "r", "kind": "BADGE"}]})
         };
         let one = |n: usize| {
             json!({"id": format!("c{n}"), "name": "x", "status": "ACTIVE", "game": {"id": "g", "name": "G"},
