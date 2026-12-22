@@ -4481,8 +4481,11 @@ mod tests {
         t.world(|w| w.delay = 5);
         let (door, calls) = mpsc::channel(8);
         t.miner.calls = Some(calls);
+        let seen = t.world.clone();
         let later = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(900)).await;
+            while seen.lock().unwrap().asked("DirectoryPage_Game") < 9 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let (reply, answer) = oneshot::channel();
             door.send(Request { command: Command::Stats, reply }).await.ok();
             (door, answer)
