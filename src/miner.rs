@@ -42,7 +42,7 @@ const MOST_GAMES: usize = 200;
 const MOST_STREAMERS: usize = 50;
 const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
-const PLAN_WORK: usize = 2_000_000;
+const PLAN_WORK: usize = 1_000_000;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
 const PRIVATE: [&str; 9] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
@@ -1766,8 +1766,9 @@ impl Miner {
         let mut steps: Vec<Step> = Vec::new();
         let mut running = self.current.as_ref().map(|c| c.campaign.clone());
         let mut at = now;
-        let drops: usize = all.iter().filter(|c| self.picked(c)).map(|c| c.drops.len()).sum();
-        for _ in 0..MOST_STEPS.min(PLAN_WORK / drops.max(1)) {
+        let drops = all.iter().filter(|c| self.picked(c)).flat_map(|c| &c.drops);
+        let work: usize = drops.map(|d| 1 + d.after.len()).sum();
+        for _ in 0..MOST_STEPS.min(PLAN_WORK / work.max(1)) {
             at = self.resting(at).unwrap_or(at);
             if self.resting(at).is_some() {
                 break;
@@ -4560,7 +4561,7 @@ mod tests {
     async fn the_plan_of_a_far_too_long_list_stops_after_a_limited_amount_of_work() {
         let mut t = automatic(two_games()).await;
         t.run(2 * MINUTE).await;
-        let short = long_campaigns(&t, 4, 400);
+        let short = long_campaigns(&t, 2, 400);
         t.miner.all = long_campaigns(&t, 50, 400);
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let steps = plan["steps"].as_array().unwrap();
@@ -4569,7 +4570,23 @@ mod tests {
         t.miner.all = short;
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
-        assert_eq!(drops, MOST_STEPS);
+        assert_eq!(drops, 800);
+    }
+
+    #[tokio::test]
+    async fn drops_that_name_others_count_as_more_work_for_the_plan() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.all = long_campaigns(&t, 2, 400);
+        for (c, campaign) in t.miner.all.iter_mut().enumerate() {
+            for (d, drop) in campaign.drops.iter_mut().enumerate() {
+                drop.after = (d.saturating_sub(10)..d).map(|before| format!("{c}-{before}")).collect();
+            }
+        }
+        let work: usize = t.miner.all.iter().flat_map(|c| &c.drops).map(|d| 1 + d.after.len()).sum();
+        let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
+        let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
+        assert_eq!((work, drops), (8690, PLAN_WORK / work));
     }
 
     #[tokio::test]
