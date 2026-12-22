@@ -1101,7 +1101,9 @@ mod tests {
     async fn nothing_without_the_password() {
         let p = page(&temp_dir(), Some("right")).await;
         p.state.send_replace("{\"secret\":1}".into());
-        assert_eq!(p.get("/api/state/1").send().await.unwrap().status(), 401);
+        for path in ["/api/state/1", "/api/newest"] {
+            assert_eq!(p.get(path).send().await.unwrap().status(), 401, "{path}");
+        }
         for path in ["/api/command/1", "/api/login-file/1", "/api/add", "/api/close"] {
             assert_eq!(p.post(path, "{\"do\":\"pause\"}").send().await.unwrap().status(), 401, "{path}");
         }
@@ -2201,7 +2203,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_newer_version_is_looked_up_once_and_only_when_signed_in() {
+    async fn a_newer_version_is_looked_up_once_and_not_for_a_strange_address() {
         for (status, body, found) in [
             (200, json!({"tag_name": "v999.0.1"}).to_string(), json!("999.0.1")),
             (200, json!({"tag_name": format!("v{VERSION}")}).to_string(), Value::Null),
@@ -2221,13 +2223,12 @@ mod tests {
                 (StatusCode::from_u16(status).unwrap(), text)
             });
             tokio::spawn(async move { axum::serve(listener, github).await });
-            let p = page_on(http, Vault::open(&temp_dir(), None), Some("one")).await;
-            assert_eq!(p.get("/api/newest").send().await.unwrap().status(), 401);
+            let p = page_on(http, Vault::open(&temp_dir(), None), None).await;
+            let far = p.get("/api/newest").header("host", "203.0.113.5").send().await.unwrap();
+            assert_eq!(said(far).await, (403, FAR.into()));
             assert!(asked.lock().unwrap().is_empty());
-            let cookie = p.cookie("one").await;
             for _ in 0..2 {
-                let answer = p.get("/api/newest").header("cookie", &cookie).send().await.unwrap();
-                let (status, text) = said(answer).await;
+                let (status, text) = said(p.get("/api/newest").send().await.unwrap()).await;
                 assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (200, found.clone()), "{body}");
             }
             assert_eq!(*asked.lock().unwrap(), ["/api.github.com/repos/onyxhq-dev/Dropster/releases/latest"]);

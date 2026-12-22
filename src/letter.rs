@@ -242,8 +242,8 @@ mod tests {
                 json!({"text": text, "link_preview_options": {"url": image, "prefer_small_media": true}}),
             ),
             (
-                "http://nas.lan:8080/gotify/message?token=SECRET",
-                "/nas.lan/gotify/message?token=SECRET",
+                "http://192.168.1.10:8080/gotify/message?token=SECRET",
+                "/192.168.1.10/gotify/message?token=SECRET",
                 json!({"title": "Dropster", "message": text, "priority": 5}),
                 json!({"title": "Dropster", "message": text, "priority": 5,
                     "extras": {"client::notification": {"bigImageUrl": image}}}),
