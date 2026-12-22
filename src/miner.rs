@@ -43,7 +43,7 @@ const MOST_STREAMERS: usize = 50;
 const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 1_000_000;
-const NAMES_AS_WORK: usize = 30;
+const NAMES_AS_WORK: usize = 15;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
 const PRIVATE: [&str; 9] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
@@ -4673,10 +4673,10 @@ mod tests {
         };
         assert_eq!(planned(&t), PLAN_WORK / 3000);
         t.miner.store.settings.never = (0..200).map(|n| format!("Game {n}")).collect();
-        assert_eq!(planned(&t), PLAN_WORK / 13_000);
+        assert_eq!(planned(&t), PLAN_WORK / 23_000);
         t.miner.store.settings.mode = Mode::PriorityList;
         t.miner.store.settings.games = (0..60).map(|n| format!("Game {n}")).chain(["Rust".into()]).collect();
-        assert_eq!(planned(&t), PLAN_WORK / 6050);
+        assert_eq!(planned(&t), PLAN_WORK / 9100);
     }
 
     #[test]
