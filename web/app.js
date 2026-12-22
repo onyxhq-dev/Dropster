@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const PLAIN = 'var(--ink)';
-const PAGES = ['mining', 'campaigns', 'activity', 'settings'];
+const PAGES = ['mining', 'campaigns', 'activity', 'settings', 'help'];
 const MODES = [
   ['low_availability', 'Low availability first', 'Every game you have linked and every Twitch event. The campaign with the least time to spare for its drops goes first.'],
   ['ending_soonest', 'Ending soonest', 'Every game you have linked and every Twitch event. The campaign that ends first goes first.'],
@@ -12,6 +12,82 @@ const PARTS = [['mining', 'Mining'], ['messages', 'Messages'], ['accounts', 'Acc
 const VIEWS = [['log', 'Log'], ['statistics', 'Statistics'], ['codes', 'Codes']];
 const ABOUT = [['claimed', 'Drop claimed'], ['link', 'Drop waits for a linked account'], ['campaigns', 'Campaign of a favorite game'], ['trouble', 'Login ended']];
 const CHARTS = [['drops', 'Drops'], ['watched', 'Hours'], ['points', 'Channel points']];
+const HELP = [
+  ['start', 'First steps', [
+    ['Sign in',
+      'Open the Mining page and click Get a code.',
+      'Click Open Twitch and confirm the code there. Twitch calls it a TV, that is correct.',
+      'Dropster starts by itself after that. It never sees your Twitch password.'],
+    ['Link your games', 'Most drops need your game account. Under Campaigns, Not linked, the button next to a game opens the page where you link it. Dropster notices that within half an hour, or at once after a click on Refresh or Look now. Badges and emotes need no linked account.'],
+    ['What happens then', 'Dropster finds a live channel with the right drops, earns the drop, claims it and takes the next one. It never downloads video, and it goes on when you close this page.'],
+    ['When you watch Twitch yourself', 'Twitch counts one channel at a time per account. Click Pause under Settings, Mining while you watch, or set times there for a break that comes by itself.'],
+  ]],
+  ['mining', 'Mining', [
+    ['The current drop', 'On top is the drop that is being earned, with the time left and the channel. When Twitch counts more campaigns on that channel, they are listed below it.'],
+    ['Channels', 'Live channels where this drop can be earned. Switch takes another one. When a channel goes offline, Dropster finds the next one by itself.'],
+    ['Up next', 'The campaigns that follow, in the order of your mode. Click one to mine it right away. It stays until its drops are done, and Choose automatically ends that earlier.'],
+    ['Show the plan', 'The plan tells what gets mined when, and which drops will not finish in time. It changes when streams go offline or new campaigns come in.'],
+    ['Notifications', 'Here you find drops that wait for a linked account, news about your favorite games and new versions of Dropster.'],
+  ]],
+  ['campaigns', 'Campaigns', [
+    ['The filters', 'Linked shows the games you have linked and what needs no linked account. Not linked shows the games you still have to link. Events are rewards of Twitch itself, like badges. Coming soon shows what is announced. All also shows the games where Twitch does not say yet whether you have linked them.'],
+    ['The three dots', 'They open the options of a game. There you make it a favorite, leave it out for good, start one of its campaigns now, or untick campaigns and drops you do not want.'],
+    ['Events', 'Many events want a few minutes a day on several days. Dropster watches the minutes of one day, claims them and goes on when the next day opens.'],
+    ['Badges that need another badge', 'Some badges only count while you wear an earlier one in chat. The page names it. You put it on yourself on Twitch, Dropster never changes your badge.'],
+  ]],
+  ['activity', 'Activity', [
+    ['Log', 'Your claimed drops and everything that happened, the newest first.'],
+    ['Statistics', 'Drops, hours and channel points per week. The days follow the time zone of the container. If they are off, set TZ in its settings.'],
+    ['Codes', 'Some rewards are codes you enter in the game or on its website. Redeem copies the code and opens that website. Older ones are in your inventory on Twitch.'],
+  ]],
+  ['modes', 'Modes', [
+    ['Low availability first', 'Every game you have linked and every Twitch event. The campaign with the least time to spare for its drops goes first.'],
+    ['Ending soonest', 'Every game you have linked and every Twitch event. The campaign that ends first goes first.'],
+    ['Priority list only', 'Only the games you pick, in your order.'],
+    ['Which one to take', 'You choose the mode under Settings, Mining. Ending soonest is set after the install and is fine for most. An example: one campaign ends in 5 hours and needs 1 hour, another ends in 8 hours and needs 7. Ending soonest starts with the first one. Low availability first starts with the second one, because it has only 1 hour to spare.'],
+    ['Fine tuning', 'All of this is under Settings, Mining too. Never mine these games keeps games out of the two automatic modes. Favorite streamers are watched first when they are live with the right drops. The schedule pauses mining at set times.'],
+  ]],
+  ['messages', 'Messages', [
+    ['Where to enter the address', 'Dropster sends to one address per account. You enter it under Settings, Messages. The button Send a test shows up there after you saved it.'],
+    ['ntfy',
+      'Install the ntfy app and subscribe to a name nobody can guess.',
+      'Enter https://ntfy.sh/ and that name as the address and click Save.',
+      'Click Send a test.'],
+    ['Discord',
+      'Open the settings of a channel on your server, then Integrations and Webhooks.',
+      'Make a webhook and copy its address.',
+      'Paste it as the address, click Save and then Send a test.'],
+    ['Telegram',
+      'Write /newbot to @BotFather in Telegram and answer its questions. You get a token.',
+      'Send your new bot any message.',
+      'Open https://api.telegram.org/botTOKEN/getUpdates in the browser, with your token in place of TOKEN. The number after chat and id is the number of your chat.',
+      'Enter https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER with both filled in, click Save and then Send a test.'],
+    ['Gotify',
+      'Make an app on the page of your Gotify server and copy its token.',
+      'Enter https://your-server/message?token=TOKEN with your server and that token, click Save and then Send a test.'],
+    ['Keep the address to yourself', 'Whoever knows it can send you messages. With ntfy they can also read yours, and with Telegram they can use your bot. It is not part of a backup, so enter it again when you set up Dropster elsewhere.'],
+  ]],
+  ['accounts', 'Accounts', [
+    ['More accounts', 'Click your name at the bottom of the side bar and then Add account. On a phone it is under Settings, Accounts. Every account mines at the same time, with its own games, mode and settings. Enter the address for messages for each of them.'],
+    ['Sign out', 'The first account keeps its games when you sign it out. Every other account is removed with its games, its activity and its statistics. To keep its games and settings, click Save a copy under Settings, General first. Activity and statistics are not in that copy.'],
+    ['Move from TwitchDropsMiner', 'Close the original first, both would fight over the same drops. Then click Choose files under Settings, Accounts and take two files from its folder: cookies.jar for the login, settings.json for your games. Confirm both with the buttons that show up below.'],
+  ]],
+  ['general', 'General', [
+    ['Password', 'Without one, everybody who can reach this page can use it. Add one under Settings, General before the page can be reached from the internet. If you forget it, set PASSWORD in the settings of the container, it always wins.'],
+    ['Encryption', 'With DATA_KEY in the settings of the container, the login, the games and the activity are saved encrypted. Make the key with openssl rand -base64 32 in a Linux terminal, for example the one of Unraid. A text of your own does not work. Keep a copy of the key somewhere safe, Dropster never shows it.'],
+    ['Backup', 'Under Settings, General, Save a copy makes one file with the games, modes and settings of this account, and Restore reads it again. Your Twitch login and the address for messages are not in it.'],
+    ['Widget for dashboards', 'Settings, General shows an address for Homepage, Home Assistant and others. They read the current drop and the time left from it, and nothing can be changed with it.'],
+    ['Icon on your phone', 'Open this page on the phone and choose Add to Home Screen in the menu of the browser. Chrome calls it Install and create shortcut. On an iPhone it is under Share.'],
+    ['Update', 'On Unraid, open the Docker page, click Check for Updates and apply the update. Elsewhere, pull the new image, remove the container and run it again with the same settings and the same data folder. Login and games stay.'],
+  ]],
+  ['questions', 'Questions', [
+    ['Why is nothing mined?', 'The Mining page names the reason. Often nobody is streaming the game with drops right now, the game is not linked, or no games are picked. Dropster looks for streams again by itself every few minutes. A game you have just linked can take half an hour, a click on Refresh or Look now is faster.'],
+    ['Why was my drop not claimed?', 'Its game is not linked yet. The drop waits under Notifications with a link. Link the game before the time shown there runs out. Dropster then claims it within half an hour, or at once after a click on Refresh or Look now.'],
+    ['Why does the time stand still?', 'Twitch sometimes counts late. When a channel does not count for ten minutes, Dropster takes another one and leaves that channel alone for an hour.'],
+    ['Why will a drop not finish in time?', 'Its campaign ends before the time is watched in the current order. If you want it more than the others, open Show the plan on the Mining page and click Mine now next to it. Without that button there is not enough time left, or the campaign has not started yet.'],
+    ['Where is my reward?', 'Claimed drops are in your inventory on Twitch. The game hands them out to your linked account, and that can take a while. Codes are under Activity, Codes.'],
+  ]],
+];
 const ACCENTS = ['#e5484d', '#e8590c', '#2f9e44', '#0c8599', '#3b82f6', '#8b5cf6', '#d6409f'];
 const FILTERS = [['linked', 'Linked'], ['not', 'Not linked'], ['event', 'Events'], ['soon', 'Coming soon'], ['all', 'All']];
 const LANGS = { en: ['English', 'en-GB'], de: ['Deutsch', 'de-DE'], fr: ['Fran\u00e7ais', 'fr-FR'], es: ['Espa\u00f1ol', 'es-ES'] };
@@ -213,6 +289,7 @@ function draw(id, data, make) {
   pressed(box).forEach((to, n) => slide(before[n], to));
   if (key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: id !== 'picked' });
   if (left || top) box.querySelector('.scroll')?.scrollTo({ left, top, behavior: 'instant' });
+  for (const on of box.querySelectorAll('.tabs>[aria-pressed=true]')) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2;
   for (const line of box.querySelectorAll('.track')) line.scrollLeft = (line.querySelector('.cur')?.offsetLeft ?? 0) - 120;
 }
 
@@ -950,7 +1027,7 @@ function events() {
 const me = () => ({ ...people.find(p => p.id === seat), ...S.account });
 const name = () => me().login;
 function face({ login, picture: address }) {
-  const letter = h('u', {}, (login ?? '?')[0]);
+  const letter = h('u', {}, login ? login[0] : icon('person'));
   if (!address) return letter;
   const e = h('img', { class: 'face', alt: '', decoding: 'sync', draggable: 'false' });
   e.addEventListener('error', () => e.replaceWith(letter), { once: true });
@@ -1309,7 +1386,18 @@ function generalPart() {
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
       h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, make a key in the terminal with openssl rand -base64 32 and put it into DATA_KEY in the settings of the container.')),
       h('p', { class: 'dim' }, t('Dropster {} is free software under the AGPL 3.0 license, without any warranty.', S.version)),
-      h('div', { class: 'acts' }, link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
+      h('div', { class: 'acts' }, h('a', { class: 'act low', href: '/help' }, t('Help')), link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
+  ];
+}
+
+function help() {
+  const [, name, entries] = HELP.find(([id]) => id === part(HELP));
+  return [
+    h('h2', {}, t(name)),
+    entries.map(([title, ...texts]) => h('section', {}, h('h3', {}, t(title)),
+      texts.length > 1 ? h('ol', {}, texts.map(text => h('li', {}, t(text)))) : h('p', {}, t(texts[0])))),
+    h('section', {}, h('p', {}, t('Installing, a lost password and a lost key are explained on GitHub.')),
+      link(t('Instructions on GitHub'), 'https://github.com/onyxhq-dev/Dropster#readme', 'act low')),
   ];
 }
 
@@ -1349,7 +1437,7 @@ function render() {
   if (!S) return;
   const at = page();
   const planned = at === 'mining' && location.pathname.split('/')[2] === 'plan';
-  for (const [id, of] of [['tabs', 'settings'], ['views', 'activity']]) {
+  for (const [id, of] of [['tabs', 'settings'], ['views', 'activity'], ['topics', 'help']]) {
     if (!$('page-' + of).hidden) continue;
     $(id).replaceChildren();
     drawn.delete(id);
@@ -1358,11 +1446,14 @@ function render() {
   $('page-plan').hidden = !planned;
   const left = document.querySelector('nav [aria-current]');
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.pathname === '/' + at) a.setAttribute('aria-current', 'page');
+    if (a.pathname === '/' + (at === 'help' ? 'settings' : at)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
+  const topic = at === 'settings' ? part(PARTS) : at;
+  $('ask').hidden = at === 'help';
+  $('ask').href = '/help/' + (topic !== 'mining' ? topic : at === 'settings' ? 'modes' : S.account ? 'mining' : 'start');
   draw('notices', [held(), news(), newest, S.version, catalogAt, new Date().toDateString()], notices);
   draw('people', [people, seat, name()], accounts);
   bell();
@@ -1396,6 +1487,9 @@ function render() {
     } else if (open === 'codes') draw('view-codes', [S.codes, today], codes);
     else draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today, turned.claimed], claimed);
     if (open === 'log') draw('events', [S.activity, today, turned.events], events);
+  } else if (at === 'help') {
+    tabs('topics', HELP, part(HELP));
+    draw('topic', part(HELP), help);
   } else {
     loadCatalog();
     draw('all-games', catalogAt, () => [...new Set((catalog ?? []).map(c => c.game))].map(game => h('option', { value: game })));
@@ -1557,6 +1651,7 @@ addEventListener('click', e => {
   if (!to || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   visit(to.pathname);
+  if (!to.checkVisibility()) document.querySelector('.app>main>section:not([hidden]) h1')?.focus({ preventScroll: true });
 });
 if (location.pathname === '/') {
   const old = location.hash.slice(1);

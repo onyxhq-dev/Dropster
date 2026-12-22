@@ -25,6 +25,8 @@
   <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H5v16h5M9.500 12H20M16 8l4 4-4 4"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.500" r="3.500"/><path d="M5 19.500c1-3.500 3.500-5 7-5s6 1.500 7 5"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><path d="M8.500 9a3.500 3.500 0 1 1 5.300 3c-1.200.700-1.800 1.300-1.800 2.500M12 18h.01"/></symbol>
   <symbol id="i-remove" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
 </svg>
 
@@ -44,6 +46,7 @@
   </aside>
   <main>
     <p id="offline" class="strip" role="alert" hidden>No connection to Dropster. Trying again.</p>
+    <a id="ask" class="ask-help" href="/help" title="Help" aria-label="Help"><svg><use href="#i-help"/></svg></a>
     <section id="page-mining" class="mining">
       <div id="hero" class="hero"></div>
       <div id="channels" class="side"></div>
@@ -51,17 +54,17 @@
       <div id="shelf" class="shelf-box"></div>
     </section>
     <section id="page-plan" hidden>
-      <h1>Plan</h1>
+      <h1 tabindex="-1">Plan</h1>
       <p class="dim">This is how it goes if nothing changes. Streams can go offline and new campaigns can come in between.</p>
       <div id="plan" class="both plan"></div>
     </section>
     <section id="page-campaigns" hidden>
-      <h1>Campaigns</h1>
+      <h1 tabindex="-1">Campaigns</h1>
       <div class="head"><div id="filter" class="filter" role="group" aria-label="Linked games"></div><input id="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"></div>
       <ul id="catalog" class="catalog"></ul>
     </section>
     <section id="page-activity" hidden>
-      <h1>Activity</h1>
+      <h1 tabindex="-1">Activity</h1>
       <div id="views" class="filter tabs" role="group" aria-label="Activity"></div>
       <div id="view-log" class="both">
         <div id="claimed"></div>
@@ -71,7 +74,7 @@
       <div id="view-codes" hidden></div>
     </section>
     <section id="page-settings" class="settings" hidden>
-      <h1>Settings</h1>
+      <h1 tabindex="-1">Settings</h1>
       <div id="tabs" class="filter tabs" role="group" aria-label="Settings"></div>
       <div id="part-mining" class="part">
         <div class="block">
@@ -93,6 +96,11 @@
       <div id="part-messages" class="part" hidden></div>
       <div id="part-accounts" class="part" hidden></div>
       <div id="part-general" class="part" hidden></div>
+    </section>
+    <section id="page-help" class="help" hidden>
+      <h1 tabindex="-1">Help</h1>
+      <div id="topics" class="filter tabs" role="group" aria-label="Help topics"></div>
+      <div id="topic"></div>
     </section>
   </main>
 </div>
