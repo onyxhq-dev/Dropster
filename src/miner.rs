@@ -43,6 +43,7 @@ const MOST_STREAMERS: usize = 50;
 const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 1_000_000;
+const NAMES_AS_WORK: usize = 30;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
 const PRIVATE: [&str; 9] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
@@ -1766,8 +1767,10 @@ impl Miner {
         let mut steps: Vec<Step> = Vec::new();
         let mut running = self.current.as_ref().map(|c| c.campaign.clone());
         let mut at = now;
-        let drops = all.iter().filter(|c| self.picked(c)).flat_map(|c| &c.drops);
-        let work: usize = drops.map(|d| 1 + d.after.len()).sum();
+        let settings = &self.store.settings;
+        let names = if settings.mode == Mode::PriorityList { settings.games.len() } else { settings.never.len() };
+        let size = |c: &Campaign| 1 + c.drops.iter().map(|d| 1 + d.after.len()).sum::<usize>();
+        let work = all.len() * names / NAMES_AS_WORK + all.iter().filter(|c| self.picked(c)).map(size).sum::<usize>();
         for _ in 0..MOST_STEPS.min(PLAN_WORK / work.max(1)) {
             at = self.resting(at).unwrap_or(at);
             if self.resting(at).is_some() {
@@ -4570,7 +4573,7 @@ mod tests {
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let steps = plan["steps"].as_array().unwrap();
         let drops: usize = steps.iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
-        assert_eq!((steps.len(), drops), (1, PLAN_WORK / 20_000));
+        assert_eq!((steps.len(), drops), (1, PLAN_WORK / 20_050));
         t.miner.all = short;
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
@@ -4590,7 +4593,7 @@ mod tests {
         let work: usize = t.miner.all.iter().flat_map(|c| &c.drops).map(|d| 1 + d.after.len()).sum();
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
-        assert_eq!((work, drops), (8690, PLAN_WORK / work));
+        assert_eq!((work, drops), (8690, PLAN_WORK / (work + 2)));
     }
 
     #[tokio::test]
@@ -4657,6 +4660,23 @@ mod tests {
         let mut t = Test::new(world, &["Rust"]).await;
         t.run(20 * MINUTE).await;
         assert!(t.world(|w| w.claimed.contains("r1")), "{}", t.idle());
+    }
+
+    #[tokio::test]
+    async fn very_many_campaigns_and_long_lists_of_games_count_as_work_for_the_plan() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.all = long_campaigns(&t, 1500, 1);
+        let planned = |t: &Test| {
+            let plan = t.miner.plan(t.now);
+            plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum::<usize>()
+        };
+        assert_eq!(planned(&t), PLAN_WORK / 3000);
+        t.miner.store.settings.never = (0..200).map(|n| format!("Game {n}")).collect();
+        assert_eq!(planned(&t), PLAN_WORK / 13_000);
+        t.miner.store.settings.mode = Mode::PriorityList;
+        t.miner.store.settings.games = (0..60).map(|n| format!("Game {n}")).chain(["Rust".into()]).collect();
+        assert_eq!(planned(&t), PLAN_WORK / 6050);
     }
 
     #[test]
