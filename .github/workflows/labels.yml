@@ -1,11 +1,12 @@
 name: Label pull requests
 
-on: pull_request_target
+on: pull_request
 
 permissions: {}
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
