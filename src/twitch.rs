@@ -557,9 +557,13 @@ impl List {
     }
 
     fn join(&mut self, mut events: Vec<Campaign>) {
+        let mut covers: HashMap<&str, &str> = HashMap::new();
+        for game in self.all.iter().map(|c| &c.game).filter(|game| !game.cover.is_empty()) {
+            covers.entry(&game.id).or_insert(&game.cover);
+        }
         for event in events.iter_mut().filter(|e| !e.game.slug.is_empty()) {
-            if let Some(same) = self.all.iter().find(|c| c.game.id == event.game.id && !c.game.cover.is_empty()) {
-                event.game.cover = same.game.cover.clone();
+            if let Some(cover) = covers.get(event.game.id.as_str()) {
+                event.game.cover = (*cover).to_owned();
             }
         }
         self.all.append(&mut events);
@@ -980,5 +984,21 @@ mod tests {
         }
         assert_eq!((list.all.len() - events(&list.all), events(&list.all)), (crate::campaign::MOST_LISTED, 5));
         assert!(list.all.iter().any(|c| c.id == "3-0") && crate::campaign::cut(&list.all).is_some());
+    }
+
+    #[test]
+    fn an_event_of_a_game_gets_the_cover_that_the_list_has_for_that_game() {
+        let mut list = List::load(&crate::account::tests::temp_dir());
+        list.all = parse_list(crate::campaign::tests::LIST).unwrap();
+        let (first, mut bare) = (list.all[0].clone(), list.all[0].clone());
+        bare.game.cover.clear();
+        list.all.insert(0, bare.clone());
+        let event = |slug: &str| {
+            let game = crate::campaign::Game { slug: slug.into(), ..bare.game.clone() };
+            Campaign { event: true, game, ..bare.clone() }
+        };
+        list.join(vec![event("game"), event("")]);
+        let covers: Vec<&str> = list.all.iter().filter(|c| c.event).map(|c| c.game.cover.as_str()).collect();
+        assert_eq!((covers, first.game.cover.is_empty()), (vec![first.game.cover.as_str(), ""], false));
     }
 }
