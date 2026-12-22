@@ -167,7 +167,7 @@ In Home Assistant the same address works as a `rest` sensor.
 
 ## Update
 
-On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again. Login and games stay.
+On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay.
 
 ## Good to know
 
