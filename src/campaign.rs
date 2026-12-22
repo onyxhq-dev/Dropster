@@ -272,6 +272,7 @@ pub const MOST_MINUTES: u32 = 100_000;
 const MOST_LIVE: usize = 100;
 
 pub(crate) const LONGEST_NAME: usize = 300;
+pub(crate) const LONGEST_ID: usize = 200;
 const LONGEST_ADDRESS: usize = 500;
 const MOST_AFTER: usize = 10;
 
@@ -296,7 +297,7 @@ pub(crate) fn seconds(time: &str) -> Option<i64> {
 
 impl RawCampaign {
     fn read(self) -> Option<Campaign> {
-        if self.time_based_drops.len() > MOST_DROPS {
+        if self.time_based_drops.len() > MOST_DROPS || self.id.len().max(self.game.id.len()) > LONGEST_ID {
             return None;
         }
         let allow = self.allow.filter(|a| a.is_enabled != Some(false));
@@ -346,7 +347,7 @@ impl RawDrop {
         let after: Vec<String> = (self.precondition_drops.into_iter().flatten().map(|d| d.id))
             .chain(self.requires_drop_ids.into_iter().flatten())
             .collect();
-        if after.len() > MOST_AFTER {
+        if after.len() > MOST_AFTER || after.iter().chain([&self.id]).any(|id| id.len() > LONGEST_ID) {
             return None;
         }
         Some(TimedDrop {
@@ -1195,5 +1196,16 @@ pub(crate) mod tests {
         };
         let long = json!({"campaigns": (0..MOST_LISTED + 50).map(one).collect::<Vec<_>>()});
         assert_eq!(parse_list(long.to_string().as_bytes()).unwrap().len(), MOST_LISTED);
+    }
+
+    #[test]
+    fn a_campaign_with_a_far_too_long_id_in_it_is_left_out() {
+        let long = |n: usize| json!("i".repeat(n));
+        for place in ["/id", "/game/id", "/drops/0/id"] {
+            let read = |n: usize| changed(|c| *c.pointer_mut(place).unwrap() = long(n)).len();
+            assert_eq!((read(LONGEST_ID), read(LONGEST_ID + 1)), (9, 8), "{place}");
+        }
+        let waits = |n: usize| changed(|c| c["drops"][0]["requiresDropIds"] = json!([long(n)])).len();
+        assert_eq!((waits(LONGEST_ID), waits(LONGEST_ID + 1)), (9, 8));
     }
 }

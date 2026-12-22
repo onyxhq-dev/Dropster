@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 use crate::campaign::{
-    CLAIM_TIME, Campaign, Game, Inventory, LONGEST_NAME, MOST_DROPS, MOST_LISTED, MOST_MINUTES, Reward, TimedDrop,
-    Worn, label, picture, seconds, site,
+    CLAIM_TIME, Campaign, Game, Inventory, LONGEST_ID, LONGEST_NAME, MOST_DROPS, MOST_LISTED, MOST_MINUTES, Reward,
+    TimedDrop, Worn, label, picture, seconds, site,
 };
 use crate::error::{Error, Result};
 
@@ -183,7 +183,7 @@ impl RawBadge {
 impl RawEvent {
     fn read(mut self, badges: &Badges) -> Option<Campaign> {
         let (starts_at, ends_at) = (seconds(&self.start_at)?, seconds(&self.end_at)?);
-        if self.groups.len() > MOST_DROPS {
+        if self.groups.len() > MOST_DROPS || self.id.len() > LONGEST_ID {
             return None;
         }
         let cover = picture(self.image_url);
@@ -201,11 +201,17 @@ impl RawEvent {
             Some(game) => Game { cover, ..game.read() },
             None => Game { id: self.name.clone(), name: name.clone(), slug: String::new(), cover },
         };
+        if game.id.len() > LONGEST_ID {
+            return None;
+        }
         let mut places: Vec<Game> = Vec::new();
         let mut seen = HashSet::new();
         let mut drops = Vec::new();
         for mut group in self.groups {
             for place in group.categories.take().unwrap_or_default() {
+                if place.id.len() > LONGEST_ID {
+                    return None;
+                }
                 if seen.insert(place.id.clone()) {
                     places.push(place.read());
                 }
@@ -239,6 +245,9 @@ impl RawGroup {
         badges: &Badges,
         prizes: &HashMap<&str, &RawPrize>,
     ) -> Option<TimedDrop> {
+        if self.id.len() > LONGEST_ID {
+            return None;
+        }
         let prizes: Vec<&RawPrize> = self.reward_ids.iter().filter_map(|id| prizes.get(id.as_str()).copied()).collect();
         let image = picture(prizes.iter().find_map(|r| r.thumbnail_url.clone()));
         let link = |r: &RawPrize| r.redemption_url.as_ref().map_or(0, String::len);
@@ -832,5 +841,19 @@ pub(crate) mod tests {
         assert_eq!(read(&[&once, &last, &small], &badges), ["once", "last", "small"]);
         assert_eq!(read(&[&twice, &once, &small], &badges), ["small"]);
         assert_eq!(read(&[&once, &held, &last, &small], &badges), ["once", "small"]);
+    }
+
+    #[test]
+    fn an_event_with_a_far_too_long_id_in_it_is_left_out() {
+        let read = |place: &str, n: usize| {
+            let mut v: Value = serde_json::from_slice(EVENTS).unwrap();
+            *v.pointer_mut(place).unwrap() = json!("i".repeat(n));
+            parse_events(v.to_string().as_bytes(), BADGES).unwrap().len()
+        };
+        let places =
+            ["/id", "/game/id", "/groups/0/id", "/groups/0/categories/0/id"].map(|p| format!("/campaigns/0{p}"));
+        for place in places.iter().map(String::as_str).chain(["/campaigns/1/name"]) {
+            assert_eq!((read(place, LONGEST_ID), read(place, LONGEST_ID + 1)), (5, 4), "{place}");
+        }
     }
 }
