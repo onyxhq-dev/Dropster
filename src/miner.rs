@@ -990,9 +990,11 @@ impl Miner {
     fn order_of<'a>(&self, all: &'a [Campaign], running: Option<&str>, now: i64) -> Vec<&'a Campaign> {
         let mut order: Vec<&Campaign> = all.iter().filter(|c| self.picked(c) && self.possible(c, now)).collect();
         let current = running.and_then(|id| order.iter().find(|o| o.id == id).copied());
-        let rank = |c: &Campaign| match current {
-            Some(current) if c.id == current.id => 1,
-            Some(current) if !current.gives_way(c, now) => 2,
+        let low = self.store.settings.mode == Mode::LowAvailability;
+        let current = current.filter(|_| low).map(|c| (c, c.patience(now)));
+        let rank = |c: &Campaign| match &current {
+            Some((current, _)) if c.id == current.id => 1,
+            Some((_, patience)) if !patience.gives_way(c, now) => 2,
             _ => 0,
         };
         order.sort_by_cached_key(|c| match self.store.settings.mode {
@@ -4698,6 +4700,92 @@ mod tests {
         t.miner.store.settings.mode = Mode::PriorityList;
         t.miner.store.settings.games = (0..60).map(|n| format!("Game {n}")).chain(["Rust".into()]).collect();
         assert_eq!(planned(&t), PLAN_WORK / 9100);
+    }
+
+    #[tokio::test]
+    async fn the_order_asks_the_running_campaign_once_however_many_others_there_are() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.store.settings.mode = Mode::LowAvailability;
+        let (long, short) = (long_campaigns(&t, 1, 400), long_campaigns(&t, 202, 1));
+        let mut built = Vec::new();
+        for others in [100, 200] {
+            t.miner.all = long.iter().chain(&short[..=others]).cloned().collect();
+            t.miner.all[1].id = "other".into();
+            let before = crate::campaign::tests::BUILT.get();
+            let order = t.miner.order_of(&t.miner.all, Some("long0"), t.now);
+            assert_eq!((order.len(), order[0].id.as_str()), (others + 2, "long0"));
+            built.push(crate::campaign::tests::BUILT.get() - before);
+        }
+        assert_eq!(built, [501 * 5, 601 * 5]);
+    }
+
+    #[tokio::test]
+    async fn the_order_is_the_same_as_when_the_running_campaign_is_asked_about_every_other_one() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.store.settings.mode = Mode::LowAvailability;
+        let base = t.miner.all.iter().find(|c| c.id == "rust").unwrap().clone();
+        let mut seed = 7u64;
+        let mut some = |below: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as i64 % below
+        };
+        let (mut ahead, mut behind) = (0, 0);
+        for round in 0..600 {
+            let now = t.now + some(3) * HOUR;
+            let mut all = Vec::new();
+            for c in 0..6 {
+                let event = some(2) == 0;
+                let mut drops = Vec::new();
+                for d in 0..1 + some(5) {
+                    let (required, times) = (1 + some(240) as u32, 1 + some(3) as u32);
+                    drops.push(TimedDrop {
+                        id: format!("{c}-{d}"),
+                        required,
+                        minutes: if some(3) == 0 { some(i64::from(required)) as u32 } else { 0 },
+                        claimed: some(8) == 0,
+                        claim_id: None,
+                        skip: some(6) == 0,
+                        needs_sub: some(12) == 0,
+                        starts_at: now + (some(8) - 6).max(0) * HOUR,
+                        ends_at: now + some(1200) * MINUTE,
+                        times,
+                        done: some(i64::from(times)) as u32,
+                        every: [0, HOUR, 24 * HOUR][some(3) as usize],
+                        opens: [0, 0, now - HOUR, now + some(300) * MINUTE][some(4) as usize],
+                        after: (0..d).filter(|_| some(3) == 0).map(|b| format!("{c}-{b}")).collect(),
+                        ..base.drops[0].clone()
+                    });
+                }
+                let linked = [Some(true), Some(true), None, Some(false)][some(4) as usize];
+                all.push(Campaign {
+                    id: format!("c{c}"),
+                    event,
+                    linked,
+                    ends_at: now + some(1200) * MINUTE,
+                    drops,
+                    ..base.clone()
+                });
+            }
+            t.miner.all = all;
+            let m = &t.miner;
+            for running in &m.all {
+                let mut old: Vec<&Campaign> = m.all.iter().filter(|c| m.picked(c) && m.possible(c, now)).collect();
+                let current = old.iter().find(|o| o.id == running.id).copied();
+                let rank = |c: &Campaign| match current {
+                    Some(current) if c.id == current.id => 1,
+                    Some(current) if !current.gave_way(c, now) => 2,
+                    _ => 0,
+                };
+                ahead += old.iter().filter(|c| current.is_some() && rank(c) == 0).count();
+                behind += old.iter().filter(|c| rank(c) == 2).count();
+                old.sort_by_cached_key(|c| (rank(c), c.spare(now), c.closes(now)));
+                let ids = |order: Vec<&Campaign>| order.into_iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+                assert_eq!(ids(m.order_of(&m.all, Some(&running.id), now)), ids(old), "{round} {}", running.id);
+            }
+        }
+        assert_eq!((ahead, behind), (1879, 2113));
     }
 
     #[test]

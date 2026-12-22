@@ -623,6 +623,8 @@ impl Campaign {
     }
 
     fn chains(&self) -> Chains<'_> {
+        #[cfg(test)]
+        tests::BUILT.with(|b| b.set(b.get() + self.drops.len()));
         let mut open: HashMap<&str, Vec<&TimedDrop>> = HashMap::new();
         for drop in self.drops.iter().filter(|d| !d.claimed) {
             open.entry(&drop.id).or_default().push(drop);
@@ -691,7 +693,18 @@ impl Campaign {
         self.open(&chains, now).min_by_key(|d| whole(&chains, d))
     }
 
-    pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
+    pub fn patience(&self, now: i64) -> Patience {
+        let chains = self.chains();
+        let lasts: Vec<(&TimedDrop, i64)> = self.lasts(&chains, now).collect();
+        let room = |(d, last): &(&TimedDrop, i64)| last.saturating_sub(i64::from(whole(&chains, d)) * 60);
+        Patience {
+            ends: lasts.iter().map(|(_, last)| *last).min().unwrap_or(i64::MAX),
+            room: lasts.iter().map(room).min().unwrap_or(i64::MAX),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gave_way(&self, other: &Campaign, now: i64) -> bool {
         other.first_end(now) < self.first_end(now) && self.can_wait(other, now)
     }
 
@@ -711,10 +724,12 @@ impl Campaign {
         self.open(chains, now).map(move |d| (d, d.ends_at - d.later().max(days)))
     }
 
+    #[cfg(test)]
     fn first_end(&self, now: i64) -> i64 {
         self.lasts(&self.chains(), now).map(|(_, last)| last).min().unwrap_or(i64::MAX)
     }
 
+    #[cfg(test)]
     fn can_wait(&self, first: &Campaign, now: i64) -> bool {
         let (chains, other) = (self.chains(), first.chains());
         let longest = first.open(&other, now).map(|d| whole(&other, d)).max();
@@ -744,6 +759,21 @@ impl Campaign {
             && drop.ready()
             && now + i64::from(whole(chains, drop)) * 60 <= drop.closes()
             && (self.linked != Some(false) || self.event || drop.free())
+    }
+}
+
+pub struct Patience {
+    ends: i64,
+    room: i64,
+}
+
+impl Patience {
+    pub fn gives_way(&self, other: &Campaign, now: i64) -> bool {
+        let chains = other.chains();
+        let first = other.lasts(&chains, now).map(|(_, last)| last).min().unwrap_or(i64::MAX);
+        let longest = other.open(&chains, now).map(|d| whole(&chains, d)).max();
+        let later = now + i64::from(longest.unwrap_or(0)) * 60;
+        first < self.ends && later <= self.room
     }
 }
 
@@ -812,6 +842,10 @@ pub(crate) mod tests {
     pub(crate) const LIST: &[u8] = include_bytes!("../tests/fixtures/campaign-list.json");
     const INVENTORY: &[u8] = include_bytes!("../tests/fixtures/inventory.json");
     static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| at("2026-12-19T00:00:00Z"));
+
+    thread_local! {
+        pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn at(s: &str) -> i64 {
         s.parse::<jiff::Timestamp>().unwrap().as_second()
