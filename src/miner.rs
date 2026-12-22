@@ -44,6 +44,7 @@ const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 1_000_000;
 const NAMES_AS_WORK: usize = 15;
+const LONG_ID: usize = 64;
 const MOST_SHOWN: usize = 1500;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
@@ -1772,7 +1773,9 @@ impl Miner {
         let mut at = now;
         let settings = &self.store.settings;
         let names = if settings.mode == Mode::PriorityList { settings.games.len() } else { settings.never.len() };
-        let size = |c: &Campaign| 1 + c.drops.iter().map(|d| 1 + d.after.len()).sum::<usize>();
+        let long = |id: &String| 1 + id.len() / LONG_ID;
+        let named = |d: &TimedDrop| long(&d.id) + d.after.iter().map(long).sum::<usize>();
+        let size = |c: &Campaign| 1 + c.drops.iter().map(named).sum::<usize>();
         let work = all.len() * names / NAMES_AS_WORK + all.iter().filter(|c| self.picked(c)).map(size).sum::<usize>();
         for _ in 0..MOST_STEPS.min(PLAN_WORK / work.max(1)) {
             at = self.resting(at).unwrap_or(at);
@@ -4617,6 +4620,27 @@ mod tests {
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
         assert_eq!((work, drops), (8690, PLAN_WORK / (work + 2)));
+    }
+
+    #[tokio::test]
+    async fn very_long_ids_of_drops_count_as_more_work_for_the_plan() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        let planned = |t: &Test| {
+            let plan = t.miner.plan(t.now);
+            plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum::<usize>()
+        };
+        let short = long_campaigns(&t, 2, 400);
+        for (long, work) in [(63, 8692), (64, 2 * 8690 + 2), (200, 4 * 8690 + 2)] {
+            t.miner.all = short.clone();
+            for (c, campaign) in t.miner.all.iter_mut().enumerate() {
+                for (d, drop) in campaign.drops.iter_mut().enumerate() {
+                    let id = |d: usize| format!("{c}-{d:0>0$}", long - 2);
+                    (drop.id, drop.after) = (id(d), (d.saturating_sub(10)..d).map(id).collect());
+                }
+            }
+            assert_eq!((t.miner.all[1].drops[9].after[3].len(), planned(&t)), (long, PLAN_WORK / work));
+        }
     }
 
     #[tokio::test]
