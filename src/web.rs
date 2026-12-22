@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use aws_lc_rs::{constant_time, hmac};
@@ -25,7 +25,7 @@ use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::spawn_blocking;
 use tokio::time::{Sleep, sleep, timeout};
@@ -51,6 +51,7 @@ const GONE: [std::io::ErrorKind; 3] =
     [std::io::ErrorKind::ConnectionAborted, std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::ConnectionRefused];
 const SILENCE: i64 = 10 * 60;
 pub const SLOW: Duration = Duration::from_secs(30);
+const UNSENT: u32 = 64 * 1024;
 const PATIENCE: u32 = 10;
 const PLACES: usize = 256;
 const SHARE: usize = 64;
@@ -481,11 +482,10 @@ impl AsyncWrite for Steady {
             self.stuck = None;
             return wrote;
         }
-        let slow = self.slow;
-        match self.stuck.get_or_insert_with(|| Box::pin(sleep(slow))).as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
-            Poll::Pending => Poll::Pending,
-        }
+        let longest = self.slow * 4;
+        ready!(self.stuck.get_or_insert_with(|| Box::pin(sleep(longest))).as_mut().poll(cx));
+        let _ = self.stream.set_zero_linger();
+        Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -495,6 +495,15 @@ impl AsyncWrite for Steady {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
+}
+
+pub fn listen(at: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.set_send_buffer_size(UNSENT)?;
+    socket.bind(at)?;
+    socket.listen(128)
 }
 
 pub async fn serve(
@@ -815,7 +824,7 @@ mod tests {
         let (state, beat) = (first.state.clone(), first.beat.clone());
         crew.put(1, first);
         let web = Web { password: password.map(Into::into), crew: crew.clone(), slow };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = listen((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
         let router = router(web).unwrap().0;
         tokio::spawn(serve(listener, router, slow));
@@ -1983,7 +1992,7 @@ mod tests {
     async fn an_answer_that_nobody_reads_ends_the_connection() {
         let p = hasty_page(Some("one")).await;
         let stream = greedy(&p, 40, 4096).await;
-        sleep(Duration::from_secs(4)).await;
+        sleep(Duration::from_secs(6)).await;
         let all = timeout(Duration::from_secs(20), all_of(&stream)).await.unwrap();
         let answers = all.matches("HTTP/1.1 200").count();
         assert!(answers < 40, "{answers}");
@@ -2003,6 +2012,35 @@ mod tests {
         let rest = timeout(Duration::from_secs(20), all_of(&stream)).await.unwrap();
         let all = String::from_utf8_lossy(&first).into_owned() + &rest;
         assert_eq!(all.matches("HTTP/1.1 200").count(), 40);
+    }
+
+    #[tokio::test]
+    async fn an_answer_may_wait_longer_than_a_request() {
+        let p = hasty_page(Some("one")).await;
+        let stream = greedy(&p, 40, 4096).await;
+        sleep(Duration::from_secs(3)).await;
+        let all = timeout(Duration::from_secs(20), all_of(&stream)).await.unwrap();
+        assert_eq!(all.matches("HTTP/1.1 200").count(), 40);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_nobody_reads_leaves_nothing_behind() {
+        let p = hasty_page(Some("one")).await;
+        let stream = greedy(&p, 40, 4096).await;
+        sleep(Duration::from_secs(6)).await;
+        let mut part = [0; 4096];
+        let end = async {
+            loop {
+                stream.readable().await.unwrap();
+                match stream.try_read(&mut part) {
+                    Ok(0) => break None,
+                    Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => break Some(e.kind()),
+                    _ => {}
+                }
+            }
+        };
+        let end = timeout(Duration::from_secs(20), end).await.unwrap();
+        assert_eq!(end, Some(std::io::ErrorKind::ConnectionReset));
     }
 
     #[tokio::test]

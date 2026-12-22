@@ -5,8 +5,7 @@ use dropster::crew::Crew;
 use dropster::error::{Error, Result};
 use dropster::http::Http;
 use dropster::vault::Vault;
-use dropster::web::{SLOW, Web, router, serve};
-use tokio::net::TcpListener;
+use dropster::web::{SLOW, Web, listen, router, serve};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -33,8 +32,7 @@ async fn run(port: u16) -> Result<()> {
     let crew = Crew::new(Http::new(), vault);
     let closed = crew.vault.closed.clone();
     let (router, mode) = router(Web { password, crew: crew.clone(), slow: SLOW })?;
-    let listener = TcpListener::bind(("0.0.0.0", port))
-        .await
+    let listener = listen((std::net::Ipv4Addr::UNSPECIFIED, port).into())
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Dropster {} is on port {port}", env!("CARGO_PKG_VERSION"));
     if crew.vault.sorted {
@@ -90,7 +88,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_health_check_asks_its_own_port_over_plain_http() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let count = asked.clone();
