@@ -61,7 +61,8 @@ const SAVED: &str = "config/password.hash";
 const SHORTEST: usize = 8;
 const LONGEST: usize = 1000;
 const FAR: &str = "Without a password this address does not open, because strangers or other websites could use it";
-const ENDS: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"];
+const ENDS: [&str; 9] =
+    [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".fritz.box", ".ts.net"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -1636,6 +1637,8 @@ mod tests {
             "nas.localdomain",
             "dropster.localhost",
             "a.b.lan",
+            "tower.fritz.box:8477",
+            "Tower.Tail1234.ts.net.:8477",
         ];
         for host in near {
             assert!(opens(host, false) && opens(host, true), "{host}");
@@ -1646,8 +1649,10 @@ mod tests {
             "192.168.1.5.evil.example",
             "localhost.evil.example",
             "evil.xlocal",
-            "nas.fritz.box",
-            "nas.tail1234.ts.net",
+            "nas.fritz.box.evil.example",
+            "nas.tail1234.ts.net.evil.example",
+            "evilfritz.box",
+            "evilts.net",
             "nas.arpa",
         ];
         for host in named {
