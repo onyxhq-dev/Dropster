@@ -65,9 +65,9 @@ const ENDS: [&str; 9] =
     [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".fritz.box", ".ts.net"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
-     img-src 'self' data: https://static-cdn.jtvnw.net; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+     img-src 'self' data: https://static-cdn.jtvnw.net; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const FILES: [(&str, &str, &[u8]); 10] = [
+const FILES: [(&str, &str, &[u8]); 12] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
     ("/look.js", "text/javascript; charset=utf-8", include_bytes!("../web/look.js")),
@@ -75,6 +75,8 @@ const FILES: [(&str, &str, &[u8]); 10] = [
     ("/onest.woff2", "font/woff2", include_bytes!("../web/onest.woff2")),
     ("/icon.svg", "image/svg+xml", include_bytes!("../web/icon.svg")),
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
+    ("/app.png", "image/png", include_bytes!("../web/app.png")),
+    ("/app.webmanifest", "application/manifest+json", include_bytes!("../web/app.webmanifest")),
     ("/lang/de.json", "application/json", include_bytes!("../web/lang/de.json")),
     ("/lang/es.json", "application/json", include_bytes!("../web/lang/es.json")),
     ("/lang/fr.json", "application/json", include_bytes!("../web/lang/fr.json")),
@@ -1032,6 +1034,16 @@ mod tests {
             let answer = page.client.get(format!("{}/{file}", page.at)).send().await.unwrap();
             assert_eq!(answer.status(), 200, "{file}");
         }
+        let app: Value = serde_json::from_slice(include_bytes!("../web/app.webmanifest")).unwrap();
+        for icon in app["icons"].as_array().unwrap() {
+            let answer = page.client.get(format!("{}{}", page.at, icon["src"].as_str().unwrap())).send().await.unwrap();
+            assert_eq!(answer.status(), 200, "{icon}");
+            assert_eq!(answer.headers()["content-type"], icon["type"].as_str().unwrap());
+            let body = answer.bytes().await.unwrap();
+            let side = |at: usize| u32::from_be_bytes(body[at..at + 4].try_into().unwrap());
+            assert_eq!(format!("{}x{}", side(16), side(20)), icon["sizes"], "{icon}");
+        }
+        assert!(html.contains("rel=\"manifest\"") && POLICY.contains("manifest-src 'self'"));
     }
 
     #[tokio::test]
