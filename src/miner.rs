@@ -51,7 +51,6 @@ const MOST_SPOTS: usize = 20;
 const MOST_QUESTIONS: usize = 400;
 const ALWAYS_ASKED: usize = 10;
 const QUESTIONS_AT_ONCE: usize = 50;
-const GUESSES: usize = 3;
 const POLL_TRIES: u32 = 3;
 const LIST_BUSY: u32 = 3;
 const EVENTS_AGAIN: i64 = 5 * 60;
@@ -1051,8 +1050,7 @@ impl Miner {
                 continue;
             };
             let before = self.questions;
-            let guesses = if free { MOST_ASKED } else { GUESSES };
-            let found = self.find_channel(now, &campaign, &mut directory, guesses).await;
+            let found = self.find_channel(now, &campaign, &mut directory).await;
             let sure = match &found {
                 Ok(Some((login, _))) => self.offered(now, &campaign, login).await,
                 _ => Ok(true),
@@ -1119,7 +1117,6 @@ impl Miner {
         now: i64,
         campaign: &Campaign,
         directory: &mut HashMap<String, Vec<Channel>>,
-        guesses: usize,
     ) -> Result<Option<(String, String)>> {
         let Some(twitch) = self.twitch.clone() else {
             return Ok(None);
@@ -1145,7 +1142,7 @@ impl Miner {
                 };
                 directory.insert(slug.clone(), found);
             }
-            let all = candidates(campaign, directory.get(slug).map(Vec::as_slice).unwrap_or_default(), guesses);
+            let all = candidates(campaign, directory.get(slug).map(Vec::as_slice).unwrap_or_default(), MOST_ASKED);
             for channel in &all {
                 if tried.contains(&channel.login) {
                     crossed_off = true;
@@ -1463,7 +1460,7 @@ impl Miner {
                 let campaign = self.ready(&campaign, now)?;
                 self.attempts.remove(&campaign.id);
                 self.avoid.clear();
-                let found = self.find_channel(now, &campaign, &mut HashMap::new(), MOST_ASKED).await.map_err(plain)?;
+                let found = self.find_channel(now, &campaign, &mut HashMap::new()).await.map_err(plain)?;
                 let (login, place) =
                     found.ok_or_else(|| format!("Nobody is streaming {} with drops right now", campaign.game.name))?;
                 self.start_by_hand(now, &campaign, login, place)?;
@@ -4333,23 +4330,24 @@ mod tests {
     #[tokio::test]
     async fn a_round_of_choosing_asks_twitch_a_limited_number_of_questions_and_the_next_goes_on_with_the_rest() {
         let mut world = World::new(START);
-        wide(&mut world, 250, 10);
+        wide(&mut world, 100, 10);
         let last = world.campaign("last", "Last", 48, &[("l1", 15)]);
         (last.made_up, last.badges) = (true, true);
         world.channel("last_one", "Last");
         let mut t = automatic(world).await;
         t.run(MINUTE).await;
-        let each = 1 + GUESSES;
-        assert_eq!((t.watching().as_str(), questions(&t)), ("nobody", MOST_QUESTIONS));
-        assert_eq!(t.miner.asked.len(), MOST_QUESTIONS / each);
-        t.run(4 * MINUTE).await;
-        assert_eq!(questions(&t), MOST_QUESTIONS);
-        t.run(MINUTE + 5).await;
-        assert_eq!(questions(&t), 2 * MOST_QUESTIONS);
-        assert_eq!(t.miner.asked.len(), 2 * MOST_QUESTIONS / each - ALWAYS_ASKED);
-        t.run(5 * MINUTE).await;
+        let each = 1 + MOST_ASKED;
+        let round = MOST_QUESTIONS.div_ceil(each);
+        assert_eq!((t.watching().as_str(), questions(&t)), ("nobody", round * each));
+        assert_eq!(t.miner.asked.len(), round);
+        t.run(4 * MINUTE - 5).await;
+        assert_eq!(questions(&t), round * each);
+        t.run(2 * MINUTE).await;
+        assert_eq!(questions(&t), 2 * round * each);
+        assert_eq!(t.miner.asked.len(), 2 * round - ALWAYS_ASKED);
+        t.run(10 * MINUTE).await;
         assert_eq!((t.watching().as_str(), t.miner.asked.len(), t.miner.questions), ("last_one", 0, 0));
-        assert_eq!(questions(&t), (250 + 2 * ALWAYS_ASKED) * each + 3);
+        assert_eq!(questions(&t), (100 + 3 * ALWAYS_ASKED) * each + 3);
     }
 
     #[tokio::test]
@@ -4476,7 +4474,8 @@ mod tests {
         assert!(t.miner.calls.as_mut().unwrap().try_recv().is_ok());
         let due = t.miner.tick(t.now).await;
         let all = questions(&t);
-        assert_eq!((all, t.miner.asked.len()), (MOST_QUESTIONS, MOST_QUESTIONS / (1 + GUESSES)));
+        let round = MOST_QUESTIONS.div_ceil(1 + MOST_ASKED);
+        assert_eq!((all, t.miner.asked.len()), (round * (1 + MOST_ASKED), round));
         assert_eq!(due, t.now + LOOK_AGAIN + due % 10);
         drop(kept);
     }
@@ -4626,5 +4625,16 @@ mod tests {
         assert_eq!((t.watching().as_str(), t.miner.named()), ("chess_one", HashSet::from(["rust".to_owned()])));
         t.run(3 * MINUTE).await;
         assert_eq!((t.watching().as_str(), t.noted("No progress on chess_one")), ("tarkov_one", 1));
+    }
+
+    #[tokio::test]
+    async fn a_campaign_for_certain_channels_finds_the_one_who_is_live_among_its_first_ten_names() {
+        let mut world = World::new(START);
+        world.campaign("rust", "Rust", 48, &[("r1", 15)]).allowed = (0..10).map(|n| format!("name{n}")).collect();
+        world.channel("name9", "Rust");
+        (world.unlisted, world.directory_error) = (true, "rust");
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(20 * MINUTE).await;
+        assert!(t.world(|w| w.claimed.contains("r1")), "{}", t.idle());
     }
 }
