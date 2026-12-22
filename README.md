@@ -43,14 +43,9 @@
 
 ## Install on Unraid
 
-Open the terminal of the server and run:
+Open the Apps page, search for `dropster`, click Install and then Apply. On the Docker page, click the icon and choose WebUI.
 
-```sh
-wget -O /boot/config/plugins/dockerMan/templates-user/my-dropster.xml https://raw.githubusercontent.com/onyxhq-dev/Dropster/main/unraid/dropster.xml
-mkdir -p /mnt/user/appdata/dropster && chown 99:100 /mnt/user/appdata/dropster
-```
-
-Then on the Docker page: Add Container, choose the template `dropster`, Apply. Click the icon and choose WebUI.
+The Apps page comes from the Community Applications plugin.
 
 ## Install anywhere else
 
