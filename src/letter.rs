@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result, SLOW};
 use crate::http::Http;
@@ -41,23 +41,46 @@ impl Letters {
         }
     }
 
+    fn url(&self) -> Option<Url> {
+        Url::parse(&self.address).ok().filter(|url| matches!(url.scheme(), "http" | "https"))
+    }
+
     pub fn host(&self) -> Option<String> {
-        let url = Url::parse(&self.address).ok()?;
-        matches!(url.scheme(), "http" | "https").then(|| url.host_str().map(str::to_owned))?
+        self.url()?.host_str().map(str::to_owned)
+    }
+
+    fn body(&self, host: &str, text: &str, image: &str) -> Option<Value> {
+        let url = self.url()?;
+        let picture = !image.is_empty();
+        if ["discord.com", "discordapp.com"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
+            let plain: String =
+                text.chars().flat_map(|c| MARKUP.contains(c).then_some('\\').into_iter().chain([c])).collect();
+            let picture = picture.then(|| json!({ "url": image }));
+            return Some(json!({"embeds": [{"description": plain, "thumbnail": picture}]}));
+        }
+        if host == "api.telegram.org" {
+            let preview =
+                if picture { json!({"url": image, "prefer_small_media": true}) } else { json!({"is_disabled": true}) };
+            return Some(json!({"text": text, "link_preview_options": preview}));
+        }
+        if url.path().ends_with("/message") && url.query_pairs().any(|(name, _)| name == "token") {
+            let mut body = json!({"title": "Dropster", "message": text, "priority": 5});
+            if picture {
+                body["extras"] = json!({"client::notification": {"bigImageUrl": image}});
+            }
+            return Some(body);
+        }
+        None
     }
 
     pub async fn send(&self, http: &Http, text: &str, image: &str) -> Result<()> {
         let host = self.host().ok_or_else(|| Error::User("This is not a web address".into()))?;
-        let discord = ["discord.com", "discordapp.com"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
         let http = http.strict();
-        let plain: String =
-            text.chars().flat_map(|c| MARKUP.contains(c).then_some('\\').into_iter().chain([c])).collect();
+        let body = self.body(&host, text, image).map(|body| body.to_string());
         let answer = http.send(|c| {
             let request = c.post(&self.address).header("user-agent", "rust-client");
-            if discord {
-                let picture = (!image.is_empty()).then(|| json!({ "url": image }));
-                let body = json!({"embeds": [{"description": plain, "thumbnail": picture}]}).to_string();
-                return request.header("content-type", "application/json").body(body);
+            if let Some(body) = &body {
+                return request.header("content-type", "application/json").body(body.clone());
             }
             let request = request.header("title", "Dropster").body(text.to_owned());
             if image.is_empty() { request } else { request.header("icon", image) }
@@ -187,9 +210,58 @@ mod tests {
             assert_eq!(sent[0]["embeds"][0]["thumbnail"]["url"], "https://example.com/x.png");
             assert_eq!(sent[1]["embeds"][0]["description"], "Claimed Skin \\(Rust\\)");
         }
-        let letters = Letters { address: "https://ntfy.sh/topic".into(), about: vec![], lang: "en".into() };
-        letters.send(&http, &text, "").await.unwrap();
-        assert_eq!(*seen.lock().unwrap(), [text]);
+        for address in ["https://ntfy.sh/topic", "https://ntfy.sh/message", "https://ntfy.sh/topic?token=x"] {
+            let letters = Letters { address: address.into(), about: vec![], lang: "en".into() };
+            letters.send(&http, &text, "").await.unwrap();
+            assert_eq!(seen.lock().unwrap().drain(..).collect::<Vec<_>>(), [&*text], "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_and_gotify_get_the_message_in_their_own_form() {
+        use axum::{Router, extract::Request, http::StatusCode};
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let status = Arc::new(Mutex::new(200));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (http, log, says) = (Http::fake(listener.local_addr().unwrap()), seen.clone(), status.clone());
+        let app = Router::new().fallback(move |request: Request| async move {
+            assert_eq!(request.headers()["content-type"], "application/json");
+            let to = request.uri().to_string();
+            let body = axum::body::to_bytes(request.into_body(), 10_000).await.unwrap();
+            log.lock().unwrap().push((to, serde_json::from_slice(&body).unwrap()));
+            StatusCode::from_u16(*says.lock().unwrap()).unwrap()
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (text, image) = ("Claimed [Skin](https://evil.example/x) *b* (Rust)", "https://example.com/x.png");
+        for (address, to, plain, pictured) in [
+            (
+                "https://api.telegram.org/bot1:SECRET/sendMessage?chat_id=42",
+                "/api.telegram.org/bot1:SECRET/sendMessage?chat_id=42",
+                json!({"text": text, "link_preview_options": {"is_disabled": true}}),
+                json!({"text": text, "link_preview_options": {"url": image, "prefer_small_media": true}}),
+            ),
+            (
+                "http://nas.lan:8080/gotify/message?token=SECRET",
+                "/nas.lan/gotify/message?token=SECRET",
+                json!({"title": "Dropster", "message": text, "priority": 5}),
+                json!({"title": "Dropster", "message": text, "priority": 5,
+                    "extras": {"client::notification": {"bigImageUrl": image}}}),
+            ),
+        ] {
+            let letters = Letters { address: address.into(), about: vec![], lang: "en".into() };
+            letters.send(&http, text, "").await.unwrap();
+            letters.send(&http, text, image).await.unwrap();
+            let sent: Vec<_> = seen.lock().unwrap().drain(..).collect();
+            assert_eq!(sent, [(to.to_owned(), plain), (to.to_owned(), pictured)]);
+            for code in [401, 429] {
+                *status.lock().unwrap() = code;
+                let why = letters.send(&http, text, "").await.unwrap_err().to_string();
+                assert!(why.contains(&code.to_string()) && !why.contains("SECRET"), "{why}");
+            }
+            *status.lock().unwrap() = 200;
+            seen.lock().unwrap().clear();
+        }
     }
 
     #[test]

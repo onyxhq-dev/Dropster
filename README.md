@@ -23,7 +23,7 @@
 - **Stays small.** Written in Rust from scratch: an image of 7 MB, about 12 MB of memory and almost no CPU. It never downloads video.
 - **Shows the plan.** See what gets mined when, and which drops won't finish in time.
 - **Takes more than drops.** Twitch events and badges, bonus chests with channel points, and all your reward codes in one list.
-- **Tells you.** Messages to your phone or Discord, and a widget for your dashboard.
+- **Tells you.** Messages with ntfy, Telegram, Gotify or Discord, and a widget for your dashboard.
 - **Several accounts** at the same time, each with its own games and mode.
 - **Looks good everywhere.** Pure black or white, on the desktop and on the phone, in English, German, French and Spanish.
 
@@ -74,7 +74,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 | `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
 | `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
-The names of FRITZ!Box and Tailscale without a password come with the release after 0.1.2. `nightly` has them already.
+Telegram, Gotify and the names of FRITZ!Box and Tailscale without a password come with the release after 0.1.2. `nightly` has them already.
 
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
@@ -142,7 +142,14 @@ The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops
 
 ## Messages
 
-Under Settings, Messages you enter one address: a Discord webhook, or `https://ntfy.sh/` with a name nobody can guess for the ntfy app. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login. The address is not part of a backup, and a restore does not change it.
+Under Settings, Messages you enter one address:
+
+- **ntfy**: `https://ntfy.sh/` and a name nobody can guess. Subscribe to that name in the app.
+- **Discord**: the address of a webhook from the settings of a channel.
+- **Telegram**: `https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER`. Write to [@BotFather](https://t.me/BotFather) to make a bot, it gives you the token. Then send your bot a message, open `https://api.telegram.org/botTOKEN/getUpdates` in the browser and take the number after `"chat":{"id":`.
+- **Gotify**: `https://your-server/message?token=TOKEN`. Make an app on the page of your Gotify server, it gives you the token.
+
+Send a test shows whether it works. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login. The address is not part of a backup, and a restore does not change it.
 
 ## Widget
 

@@ -1171,6 +1171,7 @@ function messagesPart() {
   return [
     h('div', { class: 'block' }, h('h2', {}, t('Messages to your phone')),
       h('p', { class: 'dim' }, t('For Discord, paste the address of a webhook from the settings of a channel. For the ntfy app, use https://ntfy.sh/ and a name nobody can guess, then subscribe to that name in the app.')),
+      h('p', { class: 'dim' }, t('For Telegram, use https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER with the token of your bot and the number of your chat. For Gotify, use https://your-server/message?token=TOKEN with the token of an app.')),
       h('form', {
         class: 'ask', onsubmit: async e => {
           e.preventDefault();

@@ -249,6 +249,7 @@
   "Messages": "Messages",
   "Messages to your phone": "Messages sur votre téléphone",
   "For Discord, paste the address of a webhook from the settings of a channel. For the ntfy app, use https://ntfy.sh/ and a name nobody can guess, then subscribe to that name in the app.": "Pour Discord, collez l'adresse d'un webhook depuis les paramètres d'un salon. Pour l'application ntfy, utilisez https://ntfy.sh/ suivi d'un nom que personne ne peut deviner, puis abonnez-vous à ce nom dans l'application.",
+  "For Telegram, use https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER with the token of your bot and the number of your chat. For Gotify, use https://your-server/message?token=TOKEN with the token of an app.": "Pour Telegram, utilisez https://api.telegram.org/botJETON/sendMessage?chat_id=NUMÉRO avec le jeton de votre bot et le numéro de votre conversation. Pour Gotify, utilisez https://votre-serveur/message?token=JETON avec le jeton d'une application.",
   "Address for messages": "Adresse pour les messages",
   "Messages go to {}.": "Les messages vont à {}.",
   "Send a test": "Envoyer un test",
