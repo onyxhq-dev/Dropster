@@ -383,12 +383,17 @@ impl RawDrop {
 
 pub fn parse_list(body: &[u8]) -> Result<Vec<Campaign>> {
     let list: RawList = serde_json::from_slice(body).map_err(|_| Error::Data("campaign list"))?;
-    let mut known = HashSet::new();
+    let (mut known, mut junk) = (HashSet::new(), 0);
     let all: Vec<Campaign> = list
         .campaigns
         .iter()
-        .filter_map(|raw| {
-            let campaign = serde_json::from_str::<RawCampaign>(raw.get()).ok()?;
+        .map(|raw| serde_json::from_str::<RawCampaign>(raw.get()).ok())
+        .take_while(|campaign| {
+            junk += usize::from(campaign.is_none());
+            junk <= MOST_LISTED
+        })
+        .flatten()
+        .filter_map(|campaign| {
             matches!(campaign.status.as_deref(), Some("ACTIVE" | "UPCOMING")).then(|| campaign.read())?
         })
         .filter(|c| known.insert(c.id.clone()))
@@ -1207,5 +1212,15 @@ pub(crate) mod tests {
         }
         let waits = |n: usize| changed(|c| c["drops"][0]["requiresDropIds"] = json!([long(n)])).len();
         assert_eq!((waits(LONGEST_ID), waits(LONGEST_ID + 1)), (9, 8));
+    }
+
+    #[test]
+    fn a_list_is_read_no_further_after_very_many_entries_that_are_no_campaigns() {
+        let v: Value = serde_json::from_slice(LIST).unwrap();
+        let read = |junk: usize| {
+            let list = format!("{{\"campaigns\":[{}{}]}}", "1,".repeat(junk), v["campaigns"][0]);
+            parse_list(list.as_bytes()).map(|all| all.len()).ok()
+        };
+        assert_eq!((read(MOST_LISTED), read(MOST_LISTED + 1)), (Some(1), None));
     }
 }

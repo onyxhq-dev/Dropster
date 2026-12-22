@@ -332,7 +332,12 @@ fn counted(body: &[u8], badges: &[u8]) -> Result<(Vec<Campaign>, usize)> {
 }
 
 fn readable<T>(all: &[&RawValue], name: &'static str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>> {
-    let good: Vec<T> = all.iter().filter_map(|one| read(one.get())).collect();
+    let mut junk = 0;
+    let read = all.iter().map(|one| read(one.get())).take_while(|one| {
+        junk += usize::from(one.is_none());
+        junk <= MOST_LISTED
+    });
+    let good: Vec<T> = read.flatten().collect();
     if good.is_empty() && !all.is_empty() { Err(Error::Data(name)) } else { Ok(good) }
 }
 
@@ -855,5 +860,15 @@ pub(crate) mod tests {
         for place in places.iter().map(String::as_str).chain(["/campaigns/1/name"]) {
             assert_eq!((read(place, LONGEST_ID), read(place, LONGEST_ID + 1)), (5, 4), "{place}");
         }
+    }
+
+    #[test]
+    fn an_event_file_is_read_no_further_after_very_many_entries_that_are_no_events() {
+        let v: Value = serde_json::from_slice(EVENTS).unwrap();
+        let read = |junk: usize| {
+            let list = format!("{{\"campaigns\":[{}{}]}}", "1,".repeat(junk), v["campaigns"][0]);
+            parse_events(list.as_bytes(), BADGES).map(|all| all.len()).ok()
+        };
+        assert_eq!((read(MOST_LISTED), read(MOST_LISTED + 1)), (Some(1), None));
     }
 }
