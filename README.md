@@ -74,7 +74,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 | `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
 | `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
-Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password and the icon for the phone come with the release after 0.1.2. `nightly` has them already.
+Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions and the icon for the phone come with the release after 0.1.2. `nightly` has them already.
 
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
@@ -172,6 +172,8 @@ In Home Assistant the same address works as a `rest` sensor.
 ## Update
 
 On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay.
+
+The notifications on the page show when a new version is out. For that Dropster asks GitHub for the last release about once a day, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent.
 
 ## Good to know
 

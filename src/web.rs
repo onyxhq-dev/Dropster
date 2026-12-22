@@ -64,6 +64,7 @@ const FAR: &str = "Without a password this address does not open, because strang
 const ENDS: [&str; 9] =
     [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".fritz.box", ".ts.net"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const NEWEST: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/releases/latest";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
@@ -104,6 +105,7 @@ struct App {
     kept: Mutex<Kept>,
     turn: tokio::sync::Mutex<()>,
     ended: watch::Sender<()>,
+    newest: tokio::sync::Mutex<(i64, Option<String>)>,
     web: Web,
     build: String,
 }
@@ -439,12 +441,21 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
     let mut hasher = DefaultHasher::new();
     (FILES, VERSION).hash(&mut hasher);
     let (turn, ended, build) = (Default::default(), watch::channel(()).0, format!("{:x}", hasher.finish()));
-    let app = Arc::new(App { door: Mutex::new(door), kept: Mutex::new(kept), turn, ended, web, build });
+    let app = Arc::new(App {
+        door: Mutex::new(door),
+        kept: Mutex::new(kept),
+        turn,
+        ended,
+        newest: Default::default(),
+        web,
+        build,
+    });
     let inside = Router::new()
         .route("/api/state/{seat}", get(state))
         .route("/api/command/{seat}", post(command))
         .route("/api/login-file/{seat}", post(login_file))
         .route("/api/search", post(search))
+        .route("/api/newest", get(newest))
         .route("/api/add", post(add))
         .route("/api/close", post(close))
         .route("/api/password", post(password))
@@ -707,6 +718,25 @@ async fn search(State(app): Shared, Json(name): Json<String>) -> Response {
         Ok(found) => Json(found).into_response(),
         Err(_) => (StatusCode::BAD_GATEWAY, "Twitch cannot be reached, trying again").into_response(),
     }
+}
+
+fn newer(version: &str) -> bool {
+    let numbers = |v: &str| v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>();
+    numbers(version).is_some_and(|found| found.len() == 3 && Some(found) > numbers(VERSION))
+}
+
+async fn newest(State(app): Shared) -> Json<Option<String>> {
+    let mut known = app.newest.lock().await;
+    if known.0 <= now() {
+        let answer = app.web.crew.http.send(|c| c.get(NEWEST).header("user-agent", "Dropster")).await;
+        let body = answer.ok().filter(|(status, _)| *status == 200).map(|(_, body)| body).unwrap_or_default();
+        let release: Value = serde_json::from_slice(&body).unwrap_or_default();
+        *known = match release["tag_name"].as_str() {
+            Some(tag) => (now() + 86400, tag.strip_prefix('v').filter(|v| newer(v)).map(str::to_owned)),
+            None => (now() + 3600, known.1.take()),
+        };
+    }
+    Json(known.1.clone())
 }
 
 async fn add(State(app): Shared) -> Response {
@@ -2157,6 +2187,40 @@ mod tests {
         assert!(nobody["version"].is_null() && nobody["build"].is_string(), "{nobody}");
         assert!(inside["version"] == VERSION && inside["build"] == nobody["build"], "{inside}");
         assert_eq!(page(&temp_dir(), None).await.hello("").await["version"], VERSION);
+    }
+
+    #[tokio::test]
+    async fn a_newer_version_is_looked_up_once_and_only_when_signed_in() {
+        for (status, body, found) in [
+            (200, json!({"tag_name": "v999.0.1"}).to_string(), json!("999.0.1")),
+            (200, json!({"tag_name": format!("v{VERSION}")}).to_string(), Value::Null),
+            (200, json!({"tag_name": "v0.0.1"}).to_string(), Value::Null),
+            (200, json!({"tag_name": "v999.0.1-beta"}).to_string(), Value::Null),
+            (200, json!({"tag_name": "v999.0"}).to_string(), Value::Null),
+            (200, "busy".into(), Value::Null),
+            (503, json!({"tag_name": "v999.0.1"}).to_string(), Value::Null),
+        ] {
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let http = Http::fake(listener.local_addr().unwrap());
+            let (log, text) = (asked.clone(), body.clone());
+            let github = Router::new().fallback(move |request: HttpRequest| async move {
+                assert!(request.headers().contains_key("user-agent"));
+                log.lock().unwrap().push(request.uri().to_string());
+                (StatusCode::from_u16(status).unwrap(), text)
+            });
+            tokio::spawn(async move { axum::serve(listener, github).await });
+            let p = page_on(http, Vault::open(&temp_dir(), None), Some("one")).await;
+            assert_eq!(p.get("/api/newest").send().await.unwrap().status(), 401);
+            assert!(asked.lock().unwrap().is_empty());
+            let cookie = p.cookie("one").await;
+            for _ in 0..2 {
+                let answer = p.get("/api/newest").header("cookie", &cookie).send().await.unwrap();
+                let (status, text) = said(answer).await;
+                assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (200, found.clone()), "{body}");
+            }
+            assert_eq!(*asked.lock().unwrap(), ["/api.github.com/repos/onyxhq-dev/Dropster/releases/latest"]);
+        }
     }
 
     #[tokio::test]
