@@ -34,11 +34,51 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
 
-  package:
+  build:
     needs: test
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build -t dropster \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+            --label org.opencontainers.image.licenses=AGPL-3.0-only \
+            --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
+      - name: Try it
+        run: |
+          [ "$(docker inspect --format '{{.Architecture}}' dropster)" = ${{ matrix.arch }} ]
+          docker run -d --name try dropster
+          for _ in {1..30}; do
+            ! docker exec try /dropster health || exit 0
+            sleep 1
+          done
+          docker logs try
+          echo "::error::The ${{ matrix.arch }} package does not start"
+          exit 1
+      - run: docker save -o ${{ matrix.arch }}.tar dropster
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar
+
+  package:
+    needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -48,34 +88,33 @@ jobs:
       digest: ${{ steps.github.outputs.digest }}
       hub: ${{ steps.sum.outputs.hub }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
       - name: Choose the tags
         env:
           VERSION: ${{ inputs.version }}
         run: |
           echo "TAGS=nightly${VERSION:+ $VERSION latest}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-      - name: Build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Put both packages together
         run: |
-          docker build -t dropster \
-            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
-            --label org.opencontainers.image.licenses=AGPL-3.0-only \
-            --label org.opencontainers.image.description="Collects your Twitch drops while you do something else" .
+          podman manifest create dropster
+          for arch in amd64 arm64; do
+            skopeo copy "docker-archive:$arch.tar" "dir:$arch"
+            podman manifest add dropster "dir:$arch"
+          done
       - name: Publish
         id: github
         env:
           TOKEN: ${{ github.token }}
         run: |
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for tag in $TAGS; do
-            docker tag dropster "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
+            podman manifest push --all --format v2s2 --digestfile digest dropster "docker://$IMAGE:$tag"
           done
-          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' dropster | sed -n "s|^$IMAGE@||p")
+          digest=$(cat digest)
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The registry gave no digest for $IMAGE"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
@@ -90,13 +129,12 @@ jobs:
           NAME: ${{ vars.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          echo "$TOKEN" | docker login -u "$NAME" --password-stdin
+          echo "$TOKEN" | podman login docker.io -u "$NAME" --password-stdin
           for tag in $TAGS; do
-            docker tag dropster "$NAME/dropster:$tag"
-            docker push "$NAME/dropster:$tag"
+            podman manifest push --all --format v2s2 --digestfile digest dropster "docker://docker.io/$NAME/dropster:$tag"
           done
-          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' dropster | sed -n "s|^$NAME/dropster@||p")
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The registry gave no digest for $NAME/dropster"; exit 1; }
+          digest=$(cat digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::The registry gave no digest for docker.io/$NAME/dropster"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - id: sign
         if: steps.hub.outputs.digest != ''
