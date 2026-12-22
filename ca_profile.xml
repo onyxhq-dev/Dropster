@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Home of Dropster, a tiny container that watches Twitch streams for you and collects the drops. Questions and problems go to the issues on GitHub: https://github.com/onyxhq-dev/Dropster/issues</Profile>
+  <Icon>https://raw.githubusercontent.com/onyxhq-dev/Dropster/main/web/icon.png</Icon>
+  <WebPage>https://github.com/onyxhq-dev/Dropster</WebPage>
+</CommunityApplications>
