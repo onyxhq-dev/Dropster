@@ -44,6 +44,7 @@ const MOST_MAIL: usize = 50;
 const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 1_000_000;
 const NAMES_AS_WORK: usize = 15;
+const MOST_SHOWN: usize = 1500;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
 const PRIVATE: [&str; 9] = ["login", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
@@ -1880,6 +1881,12 @@ impl Miner {
                 queue.push(c);
             }
         }
+        let mut room = MOST_SHOWN;
+        queue.retain(|c| {
+            let fits = c.drops.len() <= room;
+            room -= if fits { c.drops.len() } else { 0 };
+            fits
+        });
         queue.truncate(30);
         let also = self.risen.iter().map(|(id, _)| id.as_str()).filter(|id| Some(*id) != shown);
         let mining: Vec<&str> = shown.into_iter().chain(also).collect();
@@ -4578,6 +4585,20 @@ mod tests {
         let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
         let drops: usize = plan["steps"].as_array().unwrap().iter().map(|s| s["drops"].as_array().unwrap().len()).sum();
         assert_eq!(drops, 800);
+    }
+
+    #[tokio::test]
+    async fn the_page_gets_a_limited_number_of_drops_of_the_campaigns_that_wait() {
+        let mut t = automatic(two_games()).await;
+        t.run(2 * MINUTE).await;
+        t.miner.all = long_campaigns(&t, 40, 500);
+        t.miner.all.iter_mut().enumerate().for_each(|(n, c)| c.game.id = format!("game{n}"));
+        t.miner.all[1].drops.truncate(400);
+        t.miner.publish(t.now + 1);
+        let state = t.state();
+        let drops: usize =
+            state["campaigns"].as_array().unwrap().iter().map(|c| c["drops"].as_array().unwrap().len()).sum();
+        assert_eq!((&state["queue"], drops), (&json!(["long0", "long1", "long2"]), 1400));
     }
 
     #[tokio::test]
