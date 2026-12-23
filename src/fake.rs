@@ -53,6 +53,8 @@ pub struct Event {
     pub paid: bool,
     pub balls: u32,
     pub site: &'static str,
+    pub sub: bool,
+    pub held: u32,
 }
 
 impl Event {
@@ -63,6 +65,11 @@ impl Event {
 
     fn all(&self) -> u32 {
         self.times * self.balls.max(1)
+    }
+
+    fn grant(&mut self) {
+        (self.full, self.paid, self.grants) = (false, true, self.grants + 1);
+        self.held = self.held.saturating_sub(u32::from(self.grants.is_multiple_of(self.times)));
     }
 }
 
@@ -79,6 +86,8 @@ pub struct World {
     pub code_link: &'static str,
     pub torn: bool,
     pub events_status: u16,
+    pub balls_status: u16,
+    pub earned: usize,
     pub form: &'static str,
     pub hidden: bool,
     pub worn: &'static str,
@@ -130,6 +139,7 @@ impl World {
             inventory_status: 200,
             links_status: 200,
             events_status: 200,
+            balls_status: 200,
             form: "",
             hidden: false,
             code_link: "",
@@ -205,8 +215,9 @@ impl World {
     fn badges(&self) -> Value {
         let all = self.events.iter().filter(|e| e.site.is_empty()).map(|e| {
             let before = (!e.after.is_empty()).then(|| json!({"setId": e.after, "versionId": "1"}));
-            json!({"setId": format!("badge-{}", e.name), "versionId": "1", "title": format!("Ball {}", e.name),
-                "requirement": {"campaignId": format!("event-{}", e.name), "watchTimeOnly": true, "requiredMinutes": 20, "evolvesFrom": before}})
+            let title = if e.sub { format!("Inside {}", e.name) } else { format!("Ball {}", e.name) };
+            json!({"setId": format!("badge-{}", e.name), "versionId": "1", "title": title,
+                "requirement": {"campaignId": format!("event-{}", e.name), "watchTimeOnly": !e.sub, "requiredMinutes": 20, "requiredSubs": u32::from(e.sub), "evolvesFrom": before}})
         });
         json!({"badges": all.collect::<Vec<_>>()})
     }
@@ -217,7 +228,7 @@ impl World {
             if !e.full && (e.closes <= now || e.paid && e.balls > 1 && e.grants % e.times == 0) {
                 (e.minutes, e.paid) = (0, false);
             }
-            let worn = e.after.is_empty() || e.after == self.worn;
+            let worn = (e.after.is_empty() || e.after == self.worn) && (!e.sub || e.held > 0);
             if e.full || e.paid || e.grants >= e.all() || !worn || now >= e.ends || !e.places.iter().any(|p| p == game)
             {
                 continue;
@@ -228,7 +239,7 @@ impl World {
             e.minutes = (e.minutes + minutes).min(20);
             e.full = e.minutes == 20;
             if e.full && given {
-                (e.full, e.paid, e.grants) = (false, true, e.grants + 1);
+                e.grant();
             }
         }
     }
@@ -377,6 +388,17 @@ impl World {
                     "inventory": {"viewerRewardDropCampaignsInProgress": running.collect::<Vec<_>>(), "completedRewardCampaigns": []}},
                     "channelViewer": {"earnedBadges": [{"setID": "charmander", "version": "1"}]}})
             }
+            "Balls" if self.balls_status != 200 => return Err(self.balls_status),
+            "Balls" => {
+                let held = self.events.iter().flat_map(|e| 0..e.held).map(|_| json!({"id": "pool"}));
+                let all: Vec<Value> = std::iter::repeat_n(Value::Null, self.earned).chain(held).collect();
+                let from = text(&v["after"]).parse().unwrap_or(0);
+                let edge =
+                    |(n, pool)| json!({"cursor": format!("{}", n + 1), "node": {"item": {"id": "ball", "pool": pool}}});
+                let edges: Vec<Value> = all.iter().enumerate().skip(from).take(100).map(edge).collect();
+                let more = json!({"hasNextPage": from + 100 < all.len()});
+                json!({"currentUser": {"inventory": {"earnedDropRewards": {"edges": edges, "pageInfo": more}}}})
+            }
             "DropsPage_ClaimDropRewards" if text(&v["input"]["dropInstanceID"]).contains('#') => {
                 let id = text(&v["input"]["dropInstanceID"]);
                 let found = self
@@ -384,7 +406,7 @@ impl World {
                     .iter_mut()
                     .find(|e| e.full && id == format!("42#event-{}#{}", e.name, e.group(e.grants / e.times)));
                 let status = if let Some(e) = found.filter(|_| !self.refuses_claims) {
-                    (e.full, e.paid, e.grants) = (false, true, e.grants + 1);
+                    e.grant();
                     "ELIGIBLE_FOR_ALL"
                 } else {
                     "INELIGIBLE"

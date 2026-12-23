@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -40,6 +40,7 @@ pub struct TimedDrop {
     pub required: u32,
     pub minutes: u32,
     pub needs_sub: bool,
+    pub ball: Option<String>,
     pub after: Vec<String>,
     pub rewards: Vec<Reward>,
     pub claimed: bool,
@@ -358,6 +359,7 @@ impl RawDrop {
             required,
             minutes,
             needs_sub: self.required_subs.unwrap_or(0) > 0,
+            ball: None,
             after,
             rewards: (self.benefit_edges.into_iter().flatten().map(|e| e.benefit))
                 .chain(self.rewards.into_iter().flatten())
@@ -526,6 +528,12 @@ impl TimedDrop {
         }
     }
 
+    pub fn take_all(&mut self, claimed: &BTreeMap<String, i64>) {
+        while !self.claimed && claimed.contains_key(&self.key()) {
+            self.take();
+        }
+    }
+
     pub fn closes(&self) -> i64 {
         self.ends_at - self.later()
     }
@@ -546,7 +554,7 @@ impl TimedDrop {
         self.minutes >= self.required
     }
 
-    fn started(&self) -> bool {
+    pub fn started(&self) -> bool {
         self.done > 0 || self.minutes > 0 || (1..UNKNOWN).contains(&self.opens)
     }
 

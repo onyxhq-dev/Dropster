@@ -39,6 +39,8 @@ const CODES: &str = "query Codes { currentUser { notifications(first: 100, langu
 const SEARCH: &str = "query Search($name: String!) { near: searchUsers(userQuery: $name, first: 20) { edges { node { ...Who } } } typed: searchSuggestions(queryFragment: $name, requestID: \"search\", withOfflineChannelContent: true) { edges { node { content { ... on SearchSuggestionChannel { user { ...Who } } } } } } far: searchFor(userQuery: $name, platform: \"web\", target: {index: CHANNEL}) { channels { edges { item { ...Who } } } } } fragment Who on User { login displayName profileImageURL(width: 50) followers { totalCount } stream { id } }";
 const MOST_FOUND: usize = 8;
 const STANDING: &str = "query Events($login: String!) { currentUser { selectedBadge { setID version } inventory { viewerRewardDropCampaignsInProgress { id rewardGroups { id self { status currentMinutesWatched grantCount nextEligibleAt currentWindow { expiresAt } } } } completedRewardCampaigns { id } } } channelViewer(userLogin: $login, channelLogin: $login) { earnedBadges { setID version } } }";
+const BALLS: &str = "query Balls($after: Cursor) { currentUser { inventory { earnedDropRewards(first: 100, after: $after) { edges { cursor node { item { id pool { id } } } } pageInfo { hasNextPage } } } } }";
+const MOST_PAGES: usize = 50;
 const MOST_LOGINS: usize = 100;
 const MOST_POINTS: i64 = 100_000;
 
@@ -146,6 +148,26 @@ impl Twitch {
         let mut answer = self.ask("Events", body).await?;
         let whole = answer.pointer("/data/currentUser/inventory").is_some_and(Value::is_object);
         answer.get_mut("data").filter(|_| whole).map(Value::take).ok_or(Error::Data("events"))
+    }
+
+    pub async fn balls(&self) -> Option<Vec<Value>> {
+        let (mut all, mut after) = (Vec::new(), Value::Null);
+        for _ in 0..MOST_PAGES {
+            let body = json!({"operationName": "Balls", "query": BALLS, "variables": {"after": after}});
+            let answer = self.ask("Balls", body).await.ok()?;
+            let page = answer.pointer("/data/currentUser/inventory/earnedDropRewards")?;
+            let edges = page["edges"].as_array()?;
+            let last = edges.last().map(|e| e["cursor"].clone()).unwrap_or_default();
+            if last == after && !last.is_null() {
+                break;
+            }
+            all.extend_from_slice(edges);
+            if last.is_null() || page["pageInfo"]["hasNextPage"] != true {
+                break;
+            }
+            after = last;
+        }
+        Some(all)
     }
 
     pub async fn picture(&self) -> Option<String> {
@@ -324,7 +346,7 @@ pub fn check_answer(op: &'static str, status: u16, body: &[u8]) -> Result<Value>
             "PersistedQueryNotFound" => return Err(Error::Outdated(op)),
             _ if ["Links", "Favorites"].contains(&op) && answer["data"]["users"].is_array() => {}
             m if BUSY.contains(&m) => return Err(Error::Busy),
-            "server error" if ![INVENTORY.0, "Events"].contains(&op) && answer["data"].is_object() => {}
+            "server error" if ![INVENTORY.0, "Events", "Balls"].contains(&op) && answer["data"].is_object() => {}
             "server error" => return Err(Error::Busy),
             m => return Err(Error::Twitch(m.to_owned())),
         }
@@ -622,6 +644,7 @@ mod tests {
         let partial = r#"{"errors":[{"message":"server error"}],"data":{"user":null}}"#;
         assert!(check_answer("DirectoryPage_Game", 200, partial.as_bytes()).is_ok());
         assert!(matches!(c(200, partial), Err(Error::Busy)));
+        assert!(matches!(check_answer("Balls", 200, partial.as_bytes()), Err(Error::Busy)));
         assert!(matches!(c(200, r#"{"errors":[{"message":"server error"}]}"#), Err(Error::Busy)));
     }
 

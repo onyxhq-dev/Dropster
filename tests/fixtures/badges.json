@@ -46,9 +46,9 @@
    "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/4163706b-00b8-44ac-8421-e398a5f66f2a/3",
    "requirement": {
     "source": "DROPS",
-    "watchTimeOnly": true,
+    "watchTimeOnly": false,
     "requiredMinutes": 20,
-    "requiredSubs": 0,
+    "requiredSubs": 1,
     "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
     "evolvesFrom": null,
     "collection": {
@@ -121,9 +121,9 @@
    "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/062343f5-b042-4347-b4e0-c488050eeecd/3",
    "requirement": {
     "source": "DROPS",
-    "watchTimeOnly": true,
+    "watchTimeOnly": false,
     "requiredMinutes": 20,
-    "requiredSubs": 0,
+    "requiredSubs": 1,
     "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
     "evolvesFrom": null,
     "collection": {
@@ -139,9 +139,9 @@
    "imageUrl4x": "https://static-cdn.jtvnw.net/badges/v1/5290dd39-b20b-466f-8bbf-3c5bf5f9e362/3",
    "requirement": {
     "source": "DROPS",
-    "watchTimeOnly": true,
+    "watchTimeOnly": false,
     "requiredMinutes": 20,
-    "requiredSubs": 0,
+    "requiredSubs": 1,
     "campaignId": "5d5b49b2-0522-4e40-910a-787248c32b5d",
     "evolvesFrom": null,
     "collection": {

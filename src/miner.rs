@@ -691,6 +691,11 @@ impl Miner {
         if self.public.iter().chain(&inventory.campaigns).any(|c| c.event) {
             if let Ok(events) = twitch.events().await {
                 inventory.read_events(&events, &self.public, &twitch.account.user_id, now);
+                if self.public.iter().flat_map(|c| &c.drops).any(|d| d.ball.is_some())
+                    && let Some(rewards) = twitch.balls().await
+                {
+                    inventory.open_balls(&rewards, &self.store.settings.claimed);
+                }
                 self.stood = now;
             } else {
                 pause = EVENTS_AGAIN;
@@ -857,9 +862,7 @@ impl Miner {
             campaign.drops.iter_mut().for_each(|d| d.skip = skip.contains_key(&d.id));
         }
         for drop in self.all.iter_mut().flat_map(|c| &mut c.drops) {
-            while !drop.claimed && self.store.settings.claimed.contains_key(&drop.key()) {
-                drop.take();
-            }
+            drop.take_all(&self.store.settings.claimed);
         }
     }
 
@@ -2910,6 +2913,98 @@ mod tests {
         t.run(2 * DAY + 2 * HOUR).await;
         assert_eq!((t.world(|w| w.events[0].grants), t.miner.store.settings.pick.clone()), (3, None));
         assert_eq!(t.watching(), "rust_one");
+    }
+
+    #[tokio::test]
+    async fn a_ball_that_needs_a_subscription_is_left_out_until_you_have_it() {
+        let mut world = party(2);
+        world.events[0].sub = true;
+        let mut t = automatic(world).await;
+        t.run(2 * MINUTE).await;
+        t.miner.store.settings.pick = Some("event-Party".into());
+        t.run(3 * HOUR).await;
+        assert_eq!((t.watching().as_str(), t.noted("No progress"), t.noted("did not count")), ("nobody", 0, 0));
+        assert_eq!(party_drop(&mut t).await["sub"], true);
+        assert_eq!(planned(&mut t).await.0, Vec::<String>::new());
+        t.world(|w| w.events[0].held = 1);
+        t.run(DAY + 2 * HOUR).await;
+        assert_eq!((t.world(|w| w.events[0].grants), t.noted("Claimed Ball Party")), (2, 1));
+        assert_eq!((t.watching().as_str(), t.noted("No progress")), ("nobody", 0));
+    }
+
+    async fn one_ball_of_three(form: &'static str) {
+        let mut world = party(2);
+        (world.events[0].sub, world.events[0].balls, world.events[0].held) = (true, 3, 1);
+        world.form = form;
+        let mut t = automatic(world).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!(planned(&mut t).await.0, ["group-Party", "group-Party"]);
+        for balls in 1..3 {
+            t.world(|w| w.events[0].held = 1);
+            t.run(DAY + 2 * HOUR).await;
+            let done = (t.world(|w| w.events[0].grants), t.noted("Claimed Ball Party"), t.noted("No progress"));
+            assert_eq!((done, t.watching().as_str()), ((2 * balls, balls as usize, 0), "nobody"));
+            assert_eq!(planned(&mut t).await.0, Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_as_many_balls_are_opened_as_you_have() {
+        one_ball_of_three("").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_ball_waits_for_its_subscription_when_twitch_hands_out_itself() {
+        one_ball_of_three("given").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_ball_waits_for_its_subscription_when_the_first_is_gone() {
+        one_ball_of_three("gone").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_ball_waits_for_its_subscription_when_the_minutes_are_zeroed() {
+        one_ball_of_three("zeroed").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_ball_waits_for_its_subscription_when_no_time_is_told() {
+        one_ball_of_three("bare").await;
+    }
+
+    #[tokio::test]
+    async fn a_ball_is_found_behind_hundreds_of_other_rewards() {
+        let mut world = party(1);
+        (world.events[0].sub, world.events[0].held, world.earned) = (true, 1, 250);
+        let mut t = automatic(world).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.world(|w| w.asked("Balls"))), ("chat_one", 3));
+    }
+
+    #[tokio::test]
+    async fn no_answer_about_balls_changes_nothing() {
+        let mut world = party(2);
+        (world.events[0].sub, world.events[0].held) = (true, 1);
+        world.event("Free", &["Talk"], 9 * 24, 2);
+        world.channel("talk_one", "Talk");
+        world.balls_status = 500;
+        let mut t = automatic(world).await;
+        t.run(HOUR).await;
+        assert_eq!(t.world(|w| (w.events[0].grants, w.events[1].grants)), (0, 1));
+        t.world(|w| w.balls_status = 200);
+        t.run(HOUR).await;
+        assert_eq!(t.world(|w| w.events[0].grants), 1);
+        t.world(|w| w.balls_status = 500);
+        t.run(DAY + 2 * HOUR).await;
+        assert_eq!((t.world(|w| (w.events[0].grants, w.events[1].grants)), t.noted("No progress")), ((2, 2), 0));
+    }
+
+    #[tokio::test]
+    async fn twitch_is_asked_for_balls_only_while_an_event_has_one_from_a_subscription() {
+        let mut t = automatic(party(3)).await;
+        t.run(2 * HOUR).await;
+        assert_eq!((t.world(|w| w.asked("Balls")), t.world(|w| w.asked("Events")) > 0), (0, true));
     }
 
     #[tokio::test]

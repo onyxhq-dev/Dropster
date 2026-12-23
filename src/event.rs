@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -100,6 +100,7 @@ struct RawRequirement {
     campaign_id: Option<String>,
     watch_time_only: Option<bool>,
     required_minutes: Option<u32>,
+    required_subs: Option<u32>,
     evolves_from: Option<RawBadgeId>,
 }
 
@@ -154,7 +155,8 @@ impl<'a> Badges<'a> {
             };
             let named: &mut HashMap<String, Shelf> = titled.entry(event).or_default();
             named.entry(badge.title.to_lowercase()).or_default().push((n, badge));
-            if let (Some(true), Some(minutes)) = (needs.watch_time_only, needs.required_minutes) {
+            let opened = needs.watch_time_only == Some(true) || needs.required_subs.unwrap_or(0) > 0;
+            if let Some(minutes) = needs.required_minutes.filter(|_| opened) {
                 let long: &mut HashMap<u32, Shelf> = timed.entry(event).or_default();
                 long.entry(minutes).or_default().push((n, badge));
             }
@@ -207,6 +209,7 @@ impl RawEvent {
         let mut places: Vec<Game> = Vec::new();
         let mut seen = HashSet::new();
         let mut drops = Vec::new();
+        let named: HashSet<String> = self.rewards.iter().map(|r| r.name.to_lowercase()).collect();
         for mut group in self.groups {
             for place in group.categories.take().unwrap_or_default() {
                 if place.id.len() > LONGEST_ID {
@@ -216,7 +219,7 @@ impl RawEvent {
                     places.push(place.read());
                 }
             }
-            drops.push(group.read(&self.id, starts_at, ends_at, badges, &prizes)?);
+            drops.push(group.read(&self.id, starts_at, ends_at, badges, &prizes, &named)?);
         }
         Some(Campaign {
             id: self.id,
@@ -244,6 +247,7 @@ impl RawGroup {
         ends_at: i64,
         badges: &Badges,
         prizes: &HashMap<&str, &RawPrize>,
+        named: &HashSet<String>,
     ) -> Option<TimedDrop> {
         if self.id.len() > LONGEST_ID {
             return None;
@@ -260,10 +264,17 @@ impl RawGroup {
         let called: HashSet<String> = prizes.iter().map(|r| r.name.to_lowercase()).collect();
         let titled = badges.titled.get(event);
         let mut inside = badges.gather(called.iter().filter_map(|name| titled?.get(name)).collect())?;
-        let needs_sub = paid.into_iter().flatten().any(|n| n > 0) || inside.iter().any(|b| !only_watching(b));
+        let mut needs_sub = paid.into_iter().flatten().any(|n| n > 0) || inside.iter().any(|b| !only_watching(b));
+        let mut ball = None;
         if inside.is_empty() && required > 0 && !needs_sub {
             let takes = badges.timed.get(event).and_then(|timed| timed.get(&required));
             inside = badges.gather(takes.into_iter().collect())?;
+            inside.retain(|b| !named.contains(&label(&b.title).to_lowercase()));
+            if inside.iter().any(|b| only_watching(b)) {
+                inside.retain(|b| only_watching(b));
+            } else if !inside.is_empty() {
+                (needs_sub, ball) = (true, prizes.first().map(|r| r.id.clone()));
+            }
         }
         let size = |b: &&RawBadge| REWARD + image.len() + b.set_id.len() + b.version_id.len() + b.title.len();
         badges.room.set(badges.room.get().checked_sub(inside.iter().map(size).sum())?);
@@ -299,6 +310,7 @@ impl RawGroup {
             required: required.min(MOST_MINUTES),
             minutes: 0,
             needs_sub,
+            ball,
             after: Vec::new(),
             rewards,
             claimed: false,
@@ -434,14 +446,44 @@ impl Inventory {
                 if let Some((of, standing)) = standing {
                     drop.stand(now, standing, format!("{user_id}#{of}#{}", drop.id));
                 }
-                if let Some(before) = earlier.get(drop.id.as_str()) {
+                let before = earlier.get(drop.id.as_str());
+                if let Some(before) = before {
                     drop.recall(before, known, now);
                 }
                 let mine = !drop.rewards.is_empty() && drop.rewards.iter().all(|r| r.badge && owned.contains(&r.id));
                 drop.claimed |= drop.claim_id.is_none() && (mine || (over && drop.required > 0 && !drop.needs_sub));
+                if drop.ball.is_some() {
+                    drop.needs_sub = !drop.claimed && before.is_none_or(|b| b.ball.is_none() || b.needs_sub);
+                }
             }
             event.drops.iter_mut().filter(|_| nowhere).for_each(|d| d.opens = UNKNOWN);
             self.campaigns.push(event);
+        }
+    }
+
+    pub fn open_balls(&mut self, rewards: &[Value], claimed: &BTreeMap<String, i64>) {
+        let mut left: HashMap<&str, usize> = HashMap::new();
+        for item in rewards.iter().map(|r| &r["node"]["item"]).filter(|item| item["pool"].is_object()) {
+            let ids: HashSet<&str> = [&item["id"], &item["pool"]["id"]].into_iter().filter_map(Value::as_str).collect();
+            ids.into_iter().for_each(|id| *left.entry(id).or_default() += 1);
+        }
+        for event in self.campaigns.iter_mut().filter(|c| c.event) {
+            let after = |drop: &TimedDrop| {
+                let mut seen = drop.clone();
+                seen.take_all(claimed);
+                seen
+            };
+            let balls = event.drops.iter_mut().filter(|d| d.ball.is_some());
+            let mut turn: Vec<(TimedDrop, &mut TimedDrop)> = balls.map(|d| (after(d), d)).collect();
+            turn.sort_by_key(|(seen, _)| (seen.opens == UNKNOWN, !seen.started()));
+            for (seen, drop) in turn {
+                let mine =
+                    drop.ball.as_deref().and_then(|ball| left.get_mut(ball)).filter(|n| !seen.claimed && **n > 0);
+                drop.needs_sub = !seen.claimed && mine.is_none();
+                if let Some(n) = mine {
+                    *n -= 1;
+                }
+            }
         }
     }
 }
@@ -458,6 +500,7 @@ pub(crate) mod tests {
     const BALL: &str = "25f33753-3118-451a-9344-47a24e5acc6f";
     const CHARMELEON: &str = "574a2f66-b3b0-11f1-937c-0a58a9feac02";
     const PETS: &str = "b258efa5-edd7-11f1-b415-0a58a9feac02";
+    const GREAT: &str = "993d88e3-7d02-4dbb-8ef3-31de3838980c";
     const DAY: i64 = 24 * 60 * 60;
 
     fn at(s: &str) -> i64 {
@@ -477,11 +520,18 @@ pub(crate) mod tests {
     }
     fn told(group: &str, standing: Value) -> Value {
         let running = json!([{"id": "running", "rewardGroups": [{"id": group, "self": standing}]}]);
-        json!({"currentUser": {"selectedBadge": null, "inventory": {"viewerRewardDropCampaignsInProgress": running}}})
+        json!({"currentUser": {"selectedBadge": null, "inventory": {"viewerRewardDropCampaignsInProgress": running}}, "balls": held(GREAT, 1)})
+    }
+    fn held(id: &str, count: usize) -> Value {
+        json!(vec![json!({"node": {"item": {"id": id, "pool": {"id": "pool"}}}}); count])
+    }
+    fn great(all: &[Campaign]) -> &Campaign {
+        all.iter().find(|c| c.id.starts_with("5d5b49b2")).unwrap()
     }
     fn seen(answer: &Value, now: i64) -> Inventory {
         let mut inventory = Inventory::default();
         inventory.read_events(answer, &known(), "42", now);
+        inventory.open_balls(items(&answer["balls"]), &BTreeMap::new());
         inventory
     }
     fn ball(standing: Value, now: i64) -> (Inventory, Campaign) {
@@ -653,7 +703,8 @@ pub(crate) mod tests {
     #[test]
     fn what_you_own_or_completed_is_not_mined_again() {
         let mut answer = json!({"currentUser": {"inventory": {}}, "channelViewer": {"earnedBadges": [
-            {"setID": "piplup", "version": "1"}, {"setID": "munchlax", "version": "1"}, {"setID": "psyduck", "version": "1"}]}});
+            {"setID": "piplup", "version": "1"}, {"setID": "munchlax", "version": "1"}, {"setID": "psyduck", "version": "1"}]},
+            "balls": held(GREAT, 1)});
         let done = |answer: &Value| {
             let all = seen(answer, now()).campaigns;
             let chest = all.iter().find(|c| c.id.starts_with("5d5b49b2")).unwrap().next(now()).is_none();
@@ -664,6 +715,90 @@ pub(crate) mod tests {
         assert_eq!(done(&answer), (false, true, false));
         answer["currentUser"]["inventory"]["completedRewardCampaigns"] = json!([{"id": with(&known(), PETS).id}]);
         assert_eq!(done(&answer), (false, true, true));
+    }
+
+    fn open(inventory: &Inventory) -> Vec<bool> {
+        great(&inventory.campaigns).drops.iter().map(|d| !d.needs_sub).collect()
+    }
+
+    #[test]
+    fn a_ball_from_a_subscription_is_opened_only_by_who_has_it() {
+        assert!(great(&known()).drops.iter().all(|d| d.needs_sub));
+        let mut inventory = Inventory::default();
+        let plain = parse_events(EVENTS, b"").unwrap();
+        let nothing = json!({"currentUser": {"inventory": {}}});
+        inventory.read_events(&nothing, &plain, "42", now());
+        assert_eq!(open(&inventory), [true; 3]);
+        inventory.read_events(&nothing, &known(), "42", now());
+        assert_eq!(open(&inventory), [false; 3]);
+        assert!(with(&inventory.campaigns, BALL).next(now()).is_some());
+        let item = |id: &str, pool: Value| json!([{"node": {"item": {"id": id, "pool": pool}}}]);
+        for (balls, count) in [
+            (json!([]), 0),
+            (item(GREAT, Value::Null), 0),
+            (item("other", json!({"id": "pool"})), 0),
+            (json!([null, 5, {"node": null}, {"node": {"item": {"id": 5, "pool": {"id": null}}}}]), 0),
+            (item("other", json!({ "id": GREAT })), 1),
+            (item(GREAT, json!({ "id": GREAT })), 1),
+            (held(GREAT, 2), 2),
+            (held(GREAT, 9), 3),
+        ] {
+            inventory.open_balls(items(&balls), &BTreeMap::new());
+            inventory.read_events(&nothing, &known(), "42", now());
+            assert_eq!(open(&inventory), [count > 0, count > 1, count > 2], "{balls}");
+        }
+    }
+
+    #[test]
+    fn the_ball_goes_to_the_days_that_have_begun_and_not_to_finished_ones() {
+        let all = known();
+        let ids: Vec<&str> = great(&all).drops.iter().map(|d| d.id.as_str()).collect();
+        let day =
+            |grants: u32, status: &str| json!({"status": status, "currentMinutesWatched": 7, "grantCount": grants});
+        assert_eq!(open(&seen(&told(ids[2], day(1, "IN_PROGRESS")), now())), [false, false, true]);
+        assert_eq!(open(&seen(&told(ids[0], day(3, "CLAIMED")), now())), [true, true, false]);
+        assert_eq!(open(&seen(&told(ids[0], day(0, "INELIGIBLE")), now())), [false, true, false]);
+        let mut inventory = seen(&told(ids[0], day(2, "IN_PROGRESS")), now());
+        assert_eq!(open(&inventory), [true, false, false]);
+        inventory.open_balls(items(&held(GREAT, 1)), &BTreeMap::from([(format!("{}#2", ids[0]), 0)]));
+        assert_eq!(open(&inventory), [true, true, false]);
+        let mut inventory = seen(&json!({"currentUser": {"inventory": {}}}), now());
+        inventory.open_balls(items(&held(GREAT, 1)), &BTreeMap::from([(format!("{}#0", ids[1]), 0)]));
+        assert_eq!(open(&inventory), [false, true, false]);
+    }
+
+    #[test]
+    fn a_free_reward_next_to_a_badge_from_a_subscription_stays_free() {
+        let needs = |subs: u32| json!({"requiredMinutes": 60, "requiredSubs": subs});
+        let events = json!({"campaigns": [{"id": "e", "name": "E", "startAt": time(0), "endAt": time(now() + DAY),
+            "rewards": [{"id": "r1", "name": "Emote"}, {"id": "r2", "name": "All Of Them"}],
+            "groups": [{"id": "g1", "rewardIds": ["r1"], "requirement": needs(0)},
+                {"id": "g2", "rewardIds": ["r2"], "requirement": needs(3)}]}]});
+        let badges = json!({"badges": [{"setId": "all", "versionId": "1", "title": "All of them",
+            "requirement": {"campaignId": "e", "watchTimeOnly": false, "requiredMinutes": 60, "requiredSubs": 3}}]});
+        let all = parse_events(events.to_string().as_bytes(), badges.to_string().as_bytes()).unwrap();
+        let drops: Vec<(bool, bool)> = all[0].drops.iter().map(|d| (d.needs_sub, d.ball.is_some())).collect();
+        assert_eq!(drops, [(false, false), (true, false)]);
+    }
+
+    #[test]
+    fn minutes_alone_do_not_tell_that_you_have_the_ball() {
+        let group = great(&known()).drops[0].id.clone();
+        let mut answer = told(&group, json!({"status": "IN_PROGRESS", "currentMinutesWatched": 7, "grantCount": 0}));
+        assert_eq!(great(&seen(&answer, now()).campaigns).next(now()).unwrap().minutes, 7);
+        answer["balls"] = json!([]);
+        assert!(great(&seen(&answer, now()).campaigns).next(now()).is_none());
+    }
+
+    #[test]
+    fn a_ball_with_a_badge_for_watching_alone_stays_free() {
+        let mut badges: Value = serde_json::from_slice(BADGES).unwrap();
+        let slowpoke = badges["badges"].as_array_mut().unwrap().iter_mut().find(|b| b["setId"] == "slowpoke").unwrap();
+        slowpoke["requirement"]["watchTimeOnly"] = json!(true);
+        let all = parse_events(EVENTS, badges.to_string().as_bytes()).unwrap();
+        let drop = &great(&all).drops[0];
+        let inside: Vec<&str> = drop.rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!((drop.needs_sub, inside), (false, vec!["Slowpoke"]));
     }
 
     #[test]
@@ -688,7 +823,8 @@ pub(crate) mod tests {
         let opens = now() + 3600;
         let standing =
             json!({"status": "CLAIMED", "currentMinutesWatched": 20, "grantCount": 1, "nextEligibleAt": time(opens)});
-        let answer = told(&chest.drops[0].id, standing);
+        let mut answer = told(&chest.drops[0].id, standing);
+        answer["balls"] = held(GREAT, 2);
         let mut event = seen(&answer, now()).campaigns.into_iter().find(|c| c.id == chest.id).unwrap();
         event.drops[0].skip = true;
         assert!(event.next(now()).is_none());

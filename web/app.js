@@ -563,6 +563,7 @@ const inTime = d => !d.claimed && now() + d.need * 60 <= d.ends;
 const soon = c => c.starts > now();
 const starts = c => t('Starts {}', new Date(c.starts * 1000).toLocaleString(local, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
 const running = game => (catalog ?? S.campaigns).filter(c => same(c.game, game));
+const sold = game => running(game).some(c => !soon(c) && c.ends > now() && c.drops.some(d => d.sub && !d.required));
 
 function gameState(game) {
   const all = running(game);
@@ -571,6 +572,8 @@ function gameState(game) {
   if (!list.length) return starts(all.reduce((a, b) => (b.starts < a.starts ? b : a)));
   if (list.every(c => linkOf(c) === 'not')) return t('Game account not linked');
   const drops = list.flatMap(timedDrops);
+  const next = all.filter(c => soon(c) && timedDrops(c).length).sort((a, b) => a.starts - b.starts)[0];
+  if (!drops.length) return next ? starts(next) : t('Not earned by watching.');
   const left = drops.filter(d => !d.claimed).length;
   return left ? t('{} of {} drops earned', drops.length - left, drops.length) : t('Everything earned');
 }
@@ -678,7 +681,7 @@ function entry(c, page) {
   const [wear, inside] = [only(drops.map(d => !d.claimed && d.wear)), only(drops.flatMap(d => d.inside))];
   return h('div', {},
     h('small', {}, `${called(c)}. `, soon(c) ? starts(c) : timed('ends', c.ends), '. ',
-      !drops.length ? t('Not earned by watching.') : drops.some(d => d.times > 1) ? t('{} a day on {} days.', long(drops[0].required * 60), days) : t('{} in total.', long(minutes * 60, false)),
+      !drops.length ? t(c.drops.some(d => d.sub && d.required) && sold(c.game) ? 'Needs a subscription first.' : 'Not earned by watching.') : drops.some(d => d.times > 1) ? t('{} a day on {} days.', long(drops[0].required * 60), days) : t('{} in total.', long(minutes * 60, false)),
       done > 0 && done < days && ` ${t('{} of {} days done', done, days)}.`,
       again && [' ', timed('again', again.opens), '.'],
       wear.length > 0 && ` ${t('Counts while you wear {} in chat.', any(wear))}`,
