@@ -2,17 +2,17 @@
 
 const $ = id => document.getElementById(id);
 const PLAIN = 'var(--ink)';
-const PAGES = ['mining', 'campaigns', 'activity', 'settings', 'help'];
+const PAGES = ['mining', 'campaigns', 'activity', 'settings', 'docs'];
 const MODES = [
-  ['low_availability', 'Low availability first', 'Every game you have linked and every Twitch event. The campaign with the least time to spare for its drops goes first.'],
-  ['ending_soonest', 'Ending soonest', 'Every game you have linked and every Twitch event. The campaign that ends first goes first.'],
+  ['low_availability', 'Low availability first', 'The campaign with the least time to spare goes first.'],
+  ['ending_soonest', 'Ending soonest', 'The campaign that ends first goes first.'],
   ['priority_list', 'Priority list only', 'Only the games you pick, in your order.'],
 ];
 const PARTS = [['mining', 'Mining'], ['messages', 'Messages'], ['accounts', 'Accounts'], ['general', 'General']];
 const VIEWS = [['log', 'Log'], ['statistics', 'Statistics'], ['codes', 'Codes']];
 const ABOUT = [['claimed', 'Drop claimed'], ['link', 'Drop waits for a linked account'], ['campaigns', 'Campaign of a favorite game'], ['trouble', 'Login ended']];
 const CHARTS = [['drops', 'Drops'], ['watched', 'Hours'], ['points', 'Channel points']];
-const HELP = [
+const DOCS = [
   ['start', 'First steps', [
     ['Sign in',
       'Open the Mining page and click Get a code.',
@@ -45,7 +45,7 @@ const HELP = [
     ['Ending soonest', 'Every game you have linked and every Twitch event. The campaign that ends first goes first.'],
     ['Priority list only', 'Only the games you pick, in your order.'],
     ['Which one to take', 'You choose the mode under Settings, Mining. Ending soonest is set after the install and is fine for most. An example: one campaign ends in 5 hours and needs 1 hour, another ends in 8 hours and needs 7. Ending soonest starts with the first one. Low availability first starts with the second one, because it has only 1 hour to spare.'],
-    ['Fine tuning', 'All of this is under Settings, Mining too. Never mine these games keeps games out of the two automatic modes. Favorite streamers are watched first when they are live with the right drops. The schedule pauses mining at set times.'],
+    ['Fine tuning', 'All of this is under Settings, Mining too. Never mine these games keeps games out of the two automatic modes, you can still start them by hand. Favorite streamers are watched first when they are live with the right drops. The schedule pauses mining at set times.'],
   ]],
   ['messages', 'Messages', [
     ['Where to enter the address', 'Dropster sends to one address per account. You enter it under Settings, Messages. The button Send a test shows up there after you saved it.'],
@@ -65,17 +65,18 @@ const HELP = [
     ['Gotify',
       'Make an app on the page of your Gotify server and copy its token.',
       'Enter https://your-server/message?token=TOKEN with your server and that token, click Save and then Send a test.'],
+    ['Favorite games', 'When Twitch announces or starts a campaign for one of them, it shows up under Notifications. It also comes as a message if Campaign of a favorite game is ticked under Settings, Messages. You pick the games there or in the options of a game under Campaigns.'],
     ['Keep the address to yourself', 'Whoever knows it can send you messages. With ntfy they can also read yours, and with Telegram they can use your bot. It is not part of a backup, so enter it again when you set up Dropster elsewhere.'],
   ]],
   ['accounts', 'Accounts', [
-    ['More accounts', 'Click your name at the bottom of the side bar and then Add account. On a phone it is under Settings, Accounts. Every account mines at the same time, with its own games, mode and settings. Enter the address for messages for each of them.'],
+    ['More accounts', 'Click your name at the bottom of the side bar and then Add account. On a phone it is under Settings, Accounts. Every account mines at the same time, with its own games, mode and settings. The page shows one of them, you change to another in the same place. Enter the address for messages for each of them.'],
     ['Sign out', 'The first account keeps its games when you sign it out. Every other account is removed with its games, its activity and its statistics. To keep its games and settings, click Save a copy under Settings, General first. Activity and statistics are not in that copy.'],
-    ['Move from TwitchDropsMiner', 'Close the original first, both would fight over the same drops. Then click Choose files under Settings, Accounts and take two files from its folder: cookies.jar for the login, settings.json for your games. Confirm both with the buttons that show up below.'],
+    ['Move from TwitchDropsMiner', 'Close the original first, both would fight over the same drops. Then click Choose files under Settings, Accounts and take two files from its folder: cookies.jar for the login, settings.json for your games. Confirm both with the buttons that show up below. The login works until Twitch ends it, then you sign in with a code.'],
   ]],
   ['general', 'General', [
-    ['Password', 'Without one, everybody who can reach this page can use it. Add one under Settings, General before the page can be reached from the internet. If you forget it, set PASSWORD in the settings of the container, it always wins.'],
+    ['Password', 'Without one, everybody who can reach this page can use it. Add one under Settings, General before the page can be reached from the internet. If you forget it, set PASSWORD in the settings of the container, it always wins. A browser stays signed in for 30 days. After a change every other browser has to enter the new one, and the address of the widget changes.'],
     ['Encryption', 'With DATA_KEY in the settings of the container, the login, the games and the activity are saved encrypted. Make the key with openssl rand -base64 32 in a Linux terminal, for example the one of Unraid. A text of your own does not work. Keep a copy of the key somewhere safe, Dropster never shows it.'],
-    ['Backup', 'Under Settings, General, Save a copy makes one file with the games, modes and settings of this account, and Restore reads it again. Your Twitch login and the address for messages are not in it.'],
+    ['Backup', 'Under Settings, General, Save a copy makes one file with the games, modes and settings of this account, and Restore reads it again. Your Twitch login and the address for messages are not in it, a restore leaves both as they are.'],
     ['Widget for dashboards', 'Settings, General shows an address for Homepage, Home Assistant and others. They read the current drop and the time left from it, and nothing can be changed with it.'],
     ['Icon on your phone', 'Open this page on the phone and choose Add to Home Screen in the menu of the browser. Chrome calls it Install and create shortcut. On an iPhone it is under Share.'],
     ['Update', 'On Unraid, open the Docker page, click Check for Updates and apply the update. Elsewhere, pull the new image, remove the container and run it again with the same settings and the same data folder. Login and games stay.'],
@@ -263,7 +264,7 @@ function tone(c) {
   return tones.get(address)?.[document.documentElement.dataset.look] ?? PLAIN;
 }
 
-const spot = on => on && { on, key: on.dataset.key ?? on.pathname, left: on.offsetLeft, width: on.offsetWidth };
+const spot = on => on?.offsetWidth && { on, key: on.dataset.key ?? on.pathname, left: on.offsetLeft, width: on.offsetWidth };
 const pressed = box => [...box.querySelectorAll('.filter>[aria-pressed=true]')].map(spot);
 function slide(from, to) {
   if (!from || !to || from.key === to.key || from.left === to.left || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -537,7 +538,7 @@ function notices() {
     link(t('What is new'), `https://github.com/onyxhq-dev/Dropster/releases/tag/v${newest}`, 'small out')));
   return [h('div', { class: 'top' }, h('h2', {}, t('Notifications')),
     rows.length + fresh.length > 1 && button(t('Delete all'), () => hide(notes()), 'act low')), update || rows.length + fresh.length ? h('ul', {}, update, rows, fresh)
-    : h('p', { class: 'empty' }, t('Nothing needs you right now. Finished drops that wait for a linked account show up here.'))];
+    : h('p', { class: 'empty' }, t('Nothing needs you right now.'), ' ', more('mining#notifications'))];
 }
 
 const POPS = ['notices', 'people'];
@@ -872,7 +873,7 @@ function plan() {
   return [
     h('div', {}, S.paused && h('p', { class: 'note' }, t('Paused, nothing is being watched.')), steps.length ? h('ol', { class: 'steps' }, steps) : h('p', { class: 'empty' }, t('Nothing to earn for your games right now.'))),
     missed.length > 0 && h('div', {}, h('h2', {}, t("Won't finish in time")),
-      !plans.missed.filter(m => of(m.campaign)).every(late) && h('p', { class: 'dim' }, t('There is not enough time for these drops with the current order. Put one first if you want it more.')), h('ul', { class: 'games' }, missed)),
+      !plans.missed.filter(m => of(m.campaign)).every(late) && h('p', { class: 'dim' }, t('There is not enough time with the current order.'), ' ', more('questions#why-will-a-drop-not-finish-in-time')), h('ul', { class: 'games' }, missed)),
   ];
 }
 
@@ -970,7 +971,7 @@ function redeem(code) {
 function codes() {
   const list = S.codes ?? [];
   return h('div', { class: 'codes' },
-    h('p', { class: 'dim' }, t('Some rewards are codes you enter in the game or on its website. Redeem copies the code and opens that website. Older ones are in your inventory on Twitch.')),
+    h('p', { class: 'dim' }, t('Rewards you redeem in the game or on its website.'), ' ', more('activity#codes')),
     list.length ? h('ul', { class: 'games' }, list.map(c => h('li', {}, picture(c.image, 'cover pic', true),
       h('div', {}, h('b', {}, c.name), c.code && h('code', {}, c.code), h('small', {}, [c.game, day(c.at)].filter(Boolean).join(', '))),
       h('div', { class: 'do' }, redeem(c), c.code && button(t('Copy'), () => copy(c.code), 'small', 'code' + c.code)))))
@@ -1116,12 +1117,11 @@ function crewPart() {
   };
   return [
     h('div', { class: 'block' }, h('h2', {}, t('Accounts')),
-      h('p', { class: 'dim' }, t('Every account mines at the same time, with its own games and mode. The page shows one of them.'),
-        S.account?.imported && ` ${t('The login of {} was taken over from TwitchDropsMiner. It works until Twitch ends it, then you sign in with a code.', S.account.login)}`),
+      h('p', { class: 'dim' }, t('Every account mines at the same time.'), ' ', more('accounts#more-accounts')),
       accounts(),
       !S.account && h('div', { class: 'acts' }, button(t('Get a code'), async () => (await tell({ do: 'sign_in' })) && visit('/mining')))),
     h('div', { class: 'block' }, h('h2', {}, t('Move from TwitchDropsMiner')),
-      h('p', { class: 'dim' }, t('Close the original first, both would fight over the same drops. Then choose these two files from its folder: cookies.jar for the login, settings.json for your games.')),
+      h('p', { class: 'dim' }, S.account?.imported && `${t('The login of {} comes from TwitchDropsMiner.', S.account.login)} `, t('Close the original first, then choose its cookies.jar and settings.json.'), ' ', more('accounts#move-from-twitchdropsminer')),
       h('div', { class: 'acts' }, button(t('Choose files'), () => {
         const input = h('input', { type: 'file', multiple: true });
         input.addEventListener('change', () => readFiles(input.files));
@@ -1231,7 +1231,7 @@ function schedule() {
   const time = (name, label) => h('label', {}, label, h('input', { type: 'time', name, value: clockOf(rest[name]), required: true }));
   return [
     h('h2', {}, t('Schedule')),
-    h('p', { class: 'dim' }, S.rest ? t('Mining pauses at these times and goes on by itself.') : t('Pause by itself at set times, for example when you watch Twitch yourself.')),
+    h('p', { class: 'dim' }, S.rest ? t('Mining pauses at these times and goes on by itself.') : t('Pauses mining at set times.'), ' ', more('start#when-you-watch-twitch-yourself')),
     h('form', {
       onsubmit: e => {
         e.preventDefault();
@@ -1251,8 +1251,7 @@ function messagesPart() {
   const save = (address, about) => tell({ do: 'notify', address, about, lang });
   return [
     h('div', { class: 'block' }, h('h2', {}, t('Messages to your phone')),
-      h('p', { class: 'dim' }, t('For Discord, paste the address of a webhook from the settings of a channel. For the ntfy app, use https://ntfy.sh/ and a name nobody can guess, then subscribe to that name in the app.')),
-      h('p', { class: 'dim' }, t('For Telegram, use https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER with the token of your bot and the number of your chat. For Gotify, use https://your-server/message?token=TOKEN with the token of an app.')),
+      h('p', { class: 'dim' }, t('Works with ntfy, Discord, Telegram and Gotify.'), ' ', more('messages', t('How to get the address'))),
       h('form', {
         class: 'ask', onsubmit: async e => {
           e.preventDefault();
@@ -1268,7 +1267,7 @@ function messagesPart() {
         type: 'checkbox', checked: to.about.includes(id), data: { key: 'about' + id },
         onchange: e => save(null, ABOUT.map(([one]) => one).filter(one => (one === id ? e.currentTarget.checked : to.about.includes(one)))),
       }), h('b', {}, t(name))))) : h('p', { class: 'dim' }, t('Save an address first.'))),
-    h('div', { class: 'block' }, wishes('stars', t('Favorite games'), t('When Twitch announces or starts a campaign for one of them, it shows up in the notifications here, and as a message if you want.'), t('Name of the game'), true)),
+    h('div', { class: 'block' }, wishes('stars', t('Favorite games'), [t('You hear about new campaigns of these games.'), ' ', more('messages#favorite-games')], t('Name of the game'), true)),
   ];
 }
 
@@ -1345,13 +1344,13 @@ function passwordPart() {
     location.reload();
   }, 'act low');
   return h('div', { class: 'block lock' }, h('h2', {}, t('Password')),
-    h('p', { class: 'dim' }, guarded === 'none' ? t('Everybody who can reach this page can use it. Add a password before it can be reached from the internet.')
-      : guarded === 'page' ? t('This page only opens with the password. This browser stays signed in for 30 days.')
-        : t('The password comes from PASSWORD in the settings of the container. This browser stays signed in for 30 days.')),
+    h('p', { class: 'dim' }, guarded === 'none' ? t('Without one, everybody who can reach this page can use it.')
+      : guarded === 'page' ? t('This page only opens with the password.')
+        : t('The password comes from PASSWORD in the settings of the container.'), ' ', more('general#password')),
     asking ? h('form', { class: 'secret', onsubmit: send },
       asking !== 'add' && field('old', t('Current password'), 'current-password'),
       asking !== 'remove' && [field('fresh', t('New password'), 'new-password'), field('again', t('Repeat the new password'), 'new-password')],
-      h('p', { class: 'dim' }, asking === 'remove' ? t('Everybody who can reach this page can then use it. The address of the widget changes.') : t('At least 8 characters. Every other browser then has to enter it, and the address of the widget changes.')),
+      h('p', { class: 'dim' }, asking === 'remove' ? t('Everybody who can reach this page can then use it. The address of the widget changes.') : t('At least 8 characters. The address of the widget changes.')),
       bad, h('div', { class: 'acts' }, save, button(t('Cancel'), () => show(null), 'act low')))
       : h('div', { class: 'acts' }, guarded === 'none' ? choice(t('Add a password'), 'add')
         : [guarded === 'page' && [choice(t('Change password'), 'change'), choice(t('Remove password'), 'remove')], lock]));
@@ -1377,24 +1376,31 @@ function generalPart() {
         ACCENTS.map(color => h('button', { type: 'button', css: { '--c': color }, title: color, 'aria-label': `${t('Accent color')} ${color}`, 'aria-pressed': String(accent === color), data: { key: 'paint' + color }, onclick: () => paint(color) })),
         h('label', { class: accent && !ACCENTS.includes(accent) ? 'own on' : 'own', title: t('Own color') }, icon('add'), h('input', { type: 'color', value: accent ?? '#8b5cf6', 'aria-label': t('Own color'), onchange: e => paint(e.currentTarget.value) })))),
     h('div', { class: 'block' }, h('h2', {}, t('Backup')),
-      h('p', { class: 'dim' }, t('One file with the games, modes and settings of this account. Your Twitch login and the address for messages are not in it, a restore leaves both as they are.')),
+      h('p', { class: 'dim' }, t('One file with the games, modes and settings of this account.'), ' ', more('general#backup')),
       h('div', { class: 'acts' }, button(t('Save a copy'), saveCopy, 'act low'), button(t('Restore'), readCopy, 'act low'))),
     widgetKey && h('div', { class: 'block' }, h('h2', {}, t('Widget for dashboards')),
-      h('p', { class: 'dim' }, t('Homepage, Home Assistant and others can read the current drop and the time left from this address. It only shows that, nothing can be changed with it.')),
+      h('p', { class: 'dim' }, t('Shows the current drop in Homepage, Home Assistant and others.'), ' ', more('general#widget-for-dashboards')),
       h('div', { class: 'ask' }, h('input', { type: 'text', readonly: true, value: widget, 'aria-label': t('Address of the widget'), onfocus: e => e.currentTarget.select() }), button(t('Copy'), () => copy(widget), 'act low', 'widget'))),
     passwordPart(),
     h('div', { class: 'block' }, h('h2', {}, t('This page')),
-      h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted. To turn it on, make a key in the terminal with openssl rand -base64 32 and put it into DATA_KEY in the settings of the container.')),
+      h('p', { class: 'dim' }, encrypted ? t('The saved data is encrypted with DATA_KEY.') : t('The saved data is not encrypted.'), ' ', more('general#encryption')),
       h('p', { class: 'dim' }, t('Dropster {} is free software under the AGPL 3.0 license, without any warranty.', S.version)),
-      h('div', { class: 'acts' }, h('a', { class: 'act low', href: '/help' }, t('Help')), link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
+      h('div', { class: 'acts' }, h('a', { class: 'act low', href: '/docs' }, t('Documentation')), link(t('Source code'), 'https://github.com/onyxhq-dev/Dropster', 'act low'))),
   ];
 }
 
-function help() {
-  const [, name, entries] = HELP.find(([id]) => id === part(HELP));
+const slug = title => title.toLowerCase().match(/\w+/g).join('-');
+const more = (to, text = t('Read more')) => h('a', { class: 'more', href: `/docs/${to}`, data: { key: to } }, text);
+const jump = () => requestAnimationFrame(() => {
+  const at = $('docs-' + location.hash.slice(1));
+  at?.scrollIntoView();
+  at?.focus({ preventScroll: true });
+});
+function docs() {
+  const [, name, entries] = DOCS.find(([id]) => id === part(DOCS));
   return [
     h('h2', {}, t(name)),
-    entries.map(([title, ...texts]) => h('section', {}, h('h3', {}, t(title)),
+    entries.map(([title, ...texts]) => h('section', { class: location.hash === '#' + slug(title) && 'here' }, h('h3', { id: 'docs-' + slug(title), tabindex: '-1' }, t(title)),
       texts.length > 1 ? h('ol', {}, texts.map(text => h('li', {}, t(text)))) : h('p', {}, t(texts[0])))),
     h('section', {}, h('p', {}, t('Installing, a lost password and a lost key are explained on GitHub.')),
       link(t('Instructions on GitHub'), 'https://github.com/onyxhq-dev/Dropster#readme', 'act low')),
@@ -1422,9 +1428,10 @@ function part(list) {
 
 function visit(address) {
   if ($('choice').open) $('choice').close();
-  if (address !== location.pathname) history.pushState(null, '', address);
+  if (address !== location.pathname + location.hash) history.pushState(null, '', address);
   scrollTo(0, 0);
   render();
+  jump();
 }
 
 function tabs(id, list, open) {
@@ -1437,7 +1444,7 @@ function render() {
   if (!S) return;
   const at = page();
   const planned = at === 'mining' && location.pathname.split('/')[2] === 'plan';
-  for (const [id, of] of [['tabs', 'settings'], ['views', 'activity'], ['topics', 'help']]) {
+  for (const [id, of] of [['tabs', 'settings'], ['views', 'activity'], ['topics', 'docs']]) {
     if (!$('page-' + of).hidden) continue;
     $(id).replaceChildren();
     drawn.delete(id);
@@ -1446,14 +1453,14 @@ function render() {
   $('page-plan').hidden = !planned;
   const left = document.querySelector('nav [aria-current]');
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.pathname === '/' + (at === 'help' ? 'settings' : at)) a.setAttribute('aria-current', 'page');
+    if (a.pathname.split('/')[1] === at) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
   const topic = at === 'settings' ? part(PARTS) : at;
-  $('ask').hidden = at === 'help';
-  $('ask').href = '/help/' + (topic !== 'mining' ? topic : at === 'settings' ? 'modes' : S.account ? 'mining' : 'start');
+  $('ask').hidden = at === 'docs';
+  if (at !== 'docs') for (const id of ['docs', 'ask']) $(id).href = '/docs/' + (topic !== 'mining' ? topic : at === 'settings' ? 'modes' : S.account ? 'mining' : 'start');
   draw('notices', [held(), news(), newest, S.version, catalogAt, new Date().toDateString()], notices);
   draw('people', [people, seat, name()], accounts);
   bell();
@@ -1487,9 +1494,9 @@ function render() {
     } else if (open === 'codes') draw('view-codes', [S.codes, today], codes);
     else draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today, turned.claimed], claimed);
     if (open === 'log') draw('events', [S.activity, today, turned.events], events);
-  } else if (at === 'help') {
-    tabs('topics', HELP, part(HELP));
-    draw('topic', part(HELP), help);
+  } else if (at === 'docs') {
+    tabs('topics', DOCS, part(DOCS));
+    draw('topic', part(DOCS) + location.hash, docs);
   } else {
     loadCatalog();
     draw('all-games', catalogAt, () => [...new Set((catalog ?? []).map(c => c.game))].map(game => h('option', { value: game })));
@@ -1502,9 +1509,9 @@ function render() {
     else {
       draw('modes', S.mode, modes);
       draw('pause', [S.paused, Boolean(S.resting), S.rest], pauser);
-      draw('streamers', S.streamers, () => wishes('streamers', t('Favorite streamers'), t('When one of them is live with the right drops, that channel is watched first.'), t('Name on Twitch')));
+      draw('streamers', S.streamers, () => wishes('streamers', t('Favorite streamers'), [t('Watched first when they are live with the right drops.'), ' ', more('modes#fine-tuning')], t('Name on Twitch')));
       $('never').hidden = byList();
-      if (!byList()) draw('never', S.never, () => wishes('never', t('Never mine these games'), t('The automatic modes leave them out. You can still start them by hand.'), t('Name of the game'), true));
+      if (!byList()) draw('never', S.never, () => wishes('never', t('Never mine these games'), [t('The automatic modes leave them out.'), ' ', more('modes#fine-tuning')], t('Name of the game'), true));
       $('list').hidden = !byList();
       if (byList()) {
         if (!dragged) draw('picked', [S.games, catalogAt], picked);
@@ -1626,6 +1633,7 @@ async function start() {
     render();
   });
   source.onmessage = e => {
+    const first = !S;
     S = JSON.parse(e.data);
     if (S.seat !== seat) keep(S.seat);
     served = S.games;
@@ -1634,6 +1642,7 @@ async function start() {
     $('gate').hidden = true;
     $('app').hidden = false;
     render();
+    if (first) jump();
   };
   source.onerror = () => {
     source.close();
@@ -1650,7 +1659,8 @@ addEventListener('click', e => {
   const to = e.target.closest('a[href^="/"]');
   if (!to || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
-  visit(to.pathname);
+  POPS.forEach(shut);
+  visit(to.pathname + to.hash);
   if (!to.checkVisibility()) document.querySelector('.app>main>section:not([hidden]) h1')?.focus({ preventScroll: true });
 });
 if (location.pathname === '/') {

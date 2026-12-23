@@ -47,6 +47,13 @@ for (const lang of ['de', 'es', 'fr']) {
   }
 }
 
+const { DOCS, slug } = new Function(`${piece('const DOCS')}\n${piece('const slug')}\nreturn { DOCS, slug };`)();
+const places = new Set(DOCS.flatMap(([id, , entries]) => [id, ...entries.map(([title]) => `${id}#${slug(title)}`)]));
+const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+const links = [...code.matchAll(/more\('([^']+)'/g), ...html.matchAll(/href="\/docs\/([^"]+)"/g)].map(([, to]) => to);
+assert(links.length > 14, `${links.length} links`);
+for (const to of links) assert(places.has(to), `the documentation has no ${to}`);
+
 const long = 'Claimed ' + 'x'.repeat(1000) + ' (Rust)';
 assert.equal(de.said(long), long);
 for (const [rule, bad] of [['{} in the data folder cannot be moved to {}: {}', ' in the data folder cannot be moved to '], ['Day {} of {} done: {} ({})', ' of '],

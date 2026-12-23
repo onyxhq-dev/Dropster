@@ -75,7 +75,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
 | `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
 
-Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the help and the icon for the phone come with the release after 0.1.2. `nightly` has them already.
+Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the documentation inside Dropster and the icon for the phone come with the release after 0.1.2. `nightly` has them already.
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
@@ -177,7 +177,7 @@ The notifications on the page show when a new version is out. For that Dropster 
 
 ## Good to know
 
-- The question mark on every page opens the help for that page, in all four languages. It explains the modes, the messages step by step and what to do when nothing is mined.
+- Documentation in the side bar explains every part of Dropster in all four languages: the modes, the messages step by step and what to do when nothing is mined. On a phone it is the book at the top right. Read more next to a setting opens the matching part.
 - Click your name at the bottom of the side bar to add more Twitch accounts, to change between them or to sign out. On a phone this is under Settings, Accounts. Every account mines at the same time, with its own games and mode.
 - For an icon on your phone, open the page there and choose Add to Home Screen in the menu of the browser. Chrome calls it Install and create shortcut. On an iPhone it is under Share.
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.

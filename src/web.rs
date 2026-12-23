@@ -91,8 +91,8 @@ const PAGES: [&str; 9] = [
     "/activity/{part}",
     "/settings",
     "/settings/{part}",
-    "/help",
-    "/help/{part}",
+    "/docs",
+    "/docs/{part}",
 ];
 
 pub struct Web {
@@ -977,7 +977,7 @@ mod tests {
                 texts.extend(quoted(first_part(&script[i + 2..])));
             }
         }
-        for name in ["MODES", "PARTS", "VIEWS", "ABOUT", "CHARTS", "FILTERS", "HELP"] {
+        for name in ["MODES", "PARTS", "VIEWS", "ABOUT", "CHARTS", "FILTERS", "DOCS"] {
             let start = script.find(&format!("const {name} = [")).unwrap();
             let end = start + script[start..].find("];").unwrap();
             texts.extend(quoted(&script[start..end]).into_iter().filter(|t| t.starts_with(char::is_uppercase)));
@@ -1053,8 +1053,8 @@ mod tests {
             "/activity/codes",
             "/settings",
             "/settings/accounts",
-            "/help",
-            "/help/messages",
+            "/docs",
+            "/docs/messages",
         ] {
             let answer = page.client.get(format!("{}{path}", page.at)).send().await.unwrap();
             assert_eq!(answer.status(), 200, "{path}");
