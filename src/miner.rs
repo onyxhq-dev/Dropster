@@ -89,6 +89,9 @@ pub enum Command {
         name: String,
         on: bool,
     },
+    Points {
+        on: bool,
+    },
     Skip {
         id: String,
         on: bool,
@@ -189,6 +192,12 @@ struct Current {
     tracker: Tracker,
 }
 
+impl Current {
+    fn for_points(&self) -> bool {
+        self.campaign.is_empty()
+    }
+}
+
 pub struct Miner {
     crew: Arc<Crew>,
     id: u32,
@@ -213,6 +222,7 @@ pub struct Miner {
     risen: Vec<(String, i64)>,
     attempts: HashMap<String, Attempt>,
     avoid: HashMap<String, i64>,
+    tired: HashMap<String, (i64, i64)>,
     wanted: Option<String>,
     claim_fails: u32,
     panel: Vec<Channel>,
@@ -282,6 +292,7 @@ impl Miner {
             risen: Vec::new(),
             attempts: HashMap::new(),
             avoid: HashMap::new(),
+            tired: HashMap::new(),
             wanted: None,
             claim_fails: 0,
             panel: Vec::new(),
@@ -893,7 +904,7 @@ impl Miner {
     }
 
     fn notice(&mut self, now: i64, rose: Vec<String>) {
-        let Some(current) = &self.current else {
+        let Some(current) = self.current.as_ref().filter(|c| !c.for_points()) else {
             return;
         };
         let settled = now - current.since >= AHEAD;
@@ -1049,7 +1060,7 @@ impl Miner {
             }
             let waiting = self.calls.as_ref().is_some_and(|calls| !calls.is_empty());
             if waiting || (self.current.is_some() && self.questions - began >= QUESTIONS_AT_ONCE) {
-                if !self.current.as_ref().is_some_and(|c| order[place..].contains(&c.campaign)) {
+                if !self.current.as_ref().is_some_and(|c| c.for_points() || order[place..].contains(&c.campaign)) {
                     self.current = None;
                 }
                 return Ok(now);
@@ -1083,8 +1094,24 @@ impl Miner {
             self.begin(now, &campaign, login, place)?;
             return Ok(never);
         }
-        self.current = None;
+        self.collect_points(now).await?;
         Ok(later(started))
+    }
+
+    async fn collect_points(&mut self, now: i64) -> Result<()> {
+        if self.current.as_ref().is_some_and(Current::for_points) {
+            return Ok(());
+        }
+        self.current = None;
+        if self.store.settings.points {
+            self.read_friends(now).await?;
+            let fresh = |f: &&Friend| self.tired.get(&f.login).is_none_or(|(until, _)| *until <= now);
+            let friend = self.live_friends().find(fresh).map(|f| (f.login.clone(), f.game.clone()));
+            if let Some((login, place)) = friend {
+                self.watch(now, "", "channel points", login, place);
+            }
+        }
+        Ok(())
     }
 
     async fn offered(&mut self, now: i64, campaign: &Campaign, login: &str) -> Result<bool> {
@@ -1178,18 +1205,25 @@ impl Miner {
         Ok(None)
     }
 
-    async fn friend(&mut self, now: i64, campaign: &Campaign) -> Result<Option<(String, String)>> {
+    async fn read_friends(&mut self, now: i64) -> Result<()> {
         let streamers = &self.store.settings.streamers;
-        let Some(twitch) = self.twitch.clone().filter(|_| !streamers.is_empty()) else {
-            return Ok(None);
-        };
-        if now - self.friends_at >= FRIENDS {
+        if let Some(twitch) = self.twitch.clone().filter(|_| !streamers.is_empty() && now - self.friends_at >= FRIENDS)
+        {
             self.friends = match twitch.favorites(streamers).await {
                 Err(Error::Login) => return Err(Error::Login),
                 found => found.unwrap_or_default(),
             };
             self.friends_at = now;
         }
+        Ok(())
+    }
+
+    fn live_friends(&self) -> impl Iterator<Item = &Friend> {
+        self.store.settings.streamers.iter().filter_map(|s| self.friends.iter().find(|f| f.login == *s))
+    }
+
+    async fn friend(&mut self, now: i64, campaign: &Campaign) -> Result<Option<(String, String)>> {
+        self.read_friends(now).await?;
         let tried = self.attempts.get(&campaign.id).map(|a| a.tried.as_slice()).unwrap_or_default();
         let right = |f: &&Friend| {
             (campaign.event || f.campaigns.contains(&campaign.id))
@@ -1198,22 +1232,25 @@ impl Miner {
                 && !tried.contains(&f.login)
                 && self.avoid.get(&f.login).is_none_or(|until| *until <= now)
         };
-        let mut found = streamers.iter().filter_map(|s| self.friends.iter().find(|f| f.login == *s));
-        Ok(found.find(right).map(|f| (f.login.clone(), f.game.clone())))
+        Ok(self.live_friends().find(right).map(|f| (f.login.clone(), f.game.clone())))
     }
 
     fn start(&mut self, now: i64, campaign: &Campaign, channel: String, place: String) {
-        self.store.note(now, Kind::Switched, &format!("Watching {channel} for {}", campaign.game.name));
+        self.watch(now, &campaign.id, &campaign.game.name, channel, place);
+    }
+
+    fn watch(&mut self, now: i64, campaign: &str, what: &str, channel: String, place: String) {
+        self.store.note(now, Kind::Switched, &format!("Watching {channel} for {what}"));
         self.current = Some(Current {
-            campaign: campaign.id.clone(),
-            shown: campaign.id.clone(),
+            campaign: campaign.to_owned(),
+            shown: campaign.to_owned(),
             reached: Reached::at(now),
             stream: Watch::new(&channel),
             channel,
             place,
             show: None,
             fixed: false,
-            mode: self.chosen_by(&campaign.id),
+            mode: self.chosen_by(campaign),
             since: now,
             counted: now,
             confirmed: None,
@@ -1227,8 +1264,14 @@ impl Miner {
     fn leave(&mut self, now: i64, why: &str) {
         if let Some(current) = self.current.take() {
             self.store.note(now, Kind::Switched, &format!("{} {why}", current.channel));
-            self.avoid.retain(|_, until| *until > now);
-            self.avoid.insert(current.channel, now + AVOID);
+            if current.for_points() {
+                let before = self.tired.get(&current.channel).map_or(0, |(_, pause)| *pause);
+                let pause = if current.polls > 0 { AVOID } else { (before * 2).clamp(AVOID, ASIDE) };
+                self.tired.insert(current.channel, (now + pause, pause));
+            } else {
+                self.avoid.retain(|_, until| *until > now);
+                self.avoid.insert(current.channel, now + AVOID);
+            }
         }
         self.choose.due = now;
     }
@@ -1242,7 +1285,8 @@ impl Miner {
         current.tracker.polled(now, watched);
         let seconds = (now - current.counted).clamp(0, 60);
         current.counted = now;
-        if watched && let Some(game) = self.all.iter().find(|c| c.id == current.campaign).map(|c| &c.game.name) {
+        let game = self.all.iter().find(|c| c.id == current.campaign).map(|c| &c.game.name);
+        if watched && let Some(game) = game.or(current.show.as_ref().map(|s| &s.game_name)) {
             self.store.watched(now, game, seconds);
         }
         match polled {
@@ -1250,6 +1294,7 @@ impl Miner {
                 self.leave(now, "went offline");
                 return Ok(now);
             }
+            Ok(Poll::Refused) if current.for_points() => return Ok(now + POLL),
             Ok(Poll::Watched(_) | Poll::Refused) => {}
             Err(e) if stops_everything(&e) && !(e.retryable() && self.poll.fails >= POLL_TRIES) => return Err(e),
             Err(_) => {
@@ -1298,7 +1343,7 @@ impl Miner {
         if watched && turn % COUNTER_EVERY == 0 && now >= self.signal_at {
             self.signal(now, &twitch).await;
         }
-        if turn % COUNTER_EVERY == 0 || self.runs_out(now) {
+        if !wanted.is_empty() && (turn % COUNTER_EVERY == 0 || self.runs_out(now)) {
             match twitch.progress().await {
                 Ok(progress) => {
                     let place = self.current.as_ref().map(|c| c.place.as_str()).unwrap_or_default();
@@ -1515,6 +1560,11 @@ impl Miner {
             Command::Plan => return Ok(self.plan(now).to_string()),
             Command::Stats => return Ok(json!(self.store.stats).to_string()),
             Command::Wish { list, name, on } => self.wish(now, list, &name, on)?,
+            Command::Points { on } => {
+                self.store.settings.points = on;
+                self.store.save().map_err(plain)?;
+                self.points_again(now);
+            }
             Command::Skip { id, on } => {
                 let of = self.all.iter().find(|c| c.id == id || c.drops.iter().any(|d| d.id == id));
                 let ends = of.ok_or("This campaign is over")?.ends_at;
@@ -1621,10 +1671,22 @@ impl Miner {
         self.store.save().map_err(plain)?;
         match list {
             Wishes::Never => self.choose.due = now,
-            Wishes::Streamers => self.friends_at = 0,
+            Wishes::Streamers => {
+                self.friends_at = 0;
+                self.points_again(now);
+            }
             Wishes::Stars => self.news(now, false),
         }
         Ok(())
+    }
+
+    fn points_again(&mut self, now: i64) {
+        let settings = &self.store.settings;
+        let wanted = |c: &Current| settings.points && settings.streamers.contains(&c.channel);
+        let ended = self.current.take_if(|c| c.for_points() && !wanted(c)).is_some();
+        if ended || settings.points && self.current.is_none() {
+            self.choose.due = now;
+        }
     }
 
     fn restore(&mut self, now: i64, copy: Value) -> std::result::Result<(), String> {
@@ -1657,6 +1719,7 @@ impl Miner {
         self.rebuild();
         self.news(now, false);
         (self.friends_at, self.choose.due) = (0, now);
+        self.points_again(now);
         self.keep_schedule(now);
         Ok(())
     }
@@ -1701,9 +1764,9 @@ impl Miner {
     }
 
     fn problem(&self, now: i64) -> Option<&str> {
-        [&self.poll, &self.look, &self.choose, &self.login, &self.lists, &self.link]
-            .into_iter()
-            .find_map(|j| j.problem(now))
+        let poll = self.current.as_ref().map(|_| &self.poll);
+        let others = [&self.look, &self.choose, &self.login, &self.lists, &self.link];
+        poll.into_iter().chain(others).find_map(|j| j.problem(now))
     }
 
     fn why(&self, now: i64) -> String {
@@ -1758,6 +1821,7 @@ impl Miner {
             _ if self.store.settings.paused || self.resting(now).is_some() => "Paused".into(),
             _ if self.problem(now).is_some() => "Has a problem".into(),
             (_, Some(game)) => format!("Mining {game}"),
+            _ if self.current.as_ref().is_some_and(Current::for_points) => "Collecting channel points".into(),
             _ if self.inventory.is_none() => "Getting ready".into(),
             _ => "Nothing to earn right now".into(),
         }
@@ -1928,8 +1992,9 @@ impl Miner {
         });
         let settings = &self.store.settings;
         let resting = self.resting(now).filter(|_| !settings.paused);
+        let with = self.current.as_ref().filter(|c| c.for_points()).map(|c| &c.channel);
         let idle = (account.is_some() && current.is_none() && !settings.paused && resting.is_none())
-            .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due)}));
+            .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due), "with": with}));
         let state = json!({
             "version": crate::web::version(),
             "seat": self.id,
@@ -1949,6 +2014,7 @@ impl Miner {
             "mode": settings.mode,
             "never": settings.never,
             "streamers": settings.streamers,
+            "points": settings.points,
             "stars": settings.stars,
             "rest": settings.rest,
             "resting": resting,
@@ -2301,6 +2367,235 @@ mod tests {
         t.run(12 * MINUTE).await;
         assert_eq!(t.watching(), "rust_two");
         assert!(t.say(wish(Wishes::Streamers, "not a name!", true)).await.is_err());
+    }
+
+    fn points(on: bool) -> Command {
+        serde_json::from_value(json!({"do": "points", "on": on})).unwrap()
+    }
+
+    async fn nothing_to_earn(world: World, games: &[&str], friends: &[&str]) -> Test {
+        let mut t = Test::new(world, games).await;
+        for friend in friends {
+            t.say(wish(Wishes::Streamers, friend, true)).await.unwrap();
+        }
+        t.say(points(true)).await.unwrap();
+        t
+    }
+
+    fn with(t: &Test) -> String {
+        t.state()["idle"]["with"].as_str().unwrap_or("nobody").to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_favorite_streamer_is_watched_for_points_when_nothing_can_be_earned() {
+        let mut world = two_games();
+        world.channel("friend", "Chess");
+        world.chest = "friend";
+        let mut t = nothing_to_earn(world, &["Chess"], &["friend"]).await;
+        t.run(31 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.watching().as_str()), ("friend", "nobody"));
+        assert_eq!(t.idle(), "Nothing is running for your games right now");
+        assert_eq!(t.miner.person(t.now).text, "Collecting channel points");
+        let signals = t.world(|w| std::mem::take(&mut w.signals));
+        assert!((29..=32).contains(&signals.len()), "{}", signals.len());
+        assert!(signals.iter().all(|s| s[0]["properties"]["channel"] == "friend"));
+        assert_eq!(t.world(|w| w.opened.clone()), ["friend"]);
+        let day = t.miner.store.stats.days.values().next().unwrap();
+        assert_eq!((day.points, day.games["Chess"].0 / MINUTE, day.games["Chess"].1), (50, 31, 0));
+        assert_eq!((t.noted("Watching friend for channel points"), t.miner.store.activity.len()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn points_are_only_collected_when_you_want_it() {
+        let mut world = two_games();
+        world.channel("friend", "Chess");
+        let mut t = Test::new(world, &["Chess"]).await;
+        t.say(wish(Wishes::Streamers, "friend", true)).await.unwrap();
+        t.run(12 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.world(|w| w.signals.len())), ("nobody", 0));
+        assert_eq!(t.state()["points"], false);
+        t.say(points(true)).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!((with(&t).as_str(), &t.state()["points"]), ("friend", &json!(true)));
+        t.say(points(false)).await.unwrap();
+        assert_eq!((with(&t).as_str(), t.miner.current.is_none()), ("nobody", true));
+        t.run(6 * MINUTE).await;
+        assert_eq!(with(&t), "nobody");
+    }
+
+    #[tokio::test]
+    async fn a_drop_goes_before_points() {
+        let mut world = two_games();
+        world.channel("friend", "Chess");
+        world.live("rust_one").on = false;
+        world.live("rust_two").on = false;
+        let mut t = nothing_to_earn(world, &["Rust"], &["friend"]).await;
+        t.run(20 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.idle().as_str()), ("friend", "Nobody is streaming Rust with drops right now"));
+        let rounds = t.world(|w| w.asked("DirectoryPage_Game"));
+        assert!((3..=6).contains(&rounds), "{rounds}");
+        t.world(|w| w.live("rust_one").on = true);
+        t.run(6 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.watching().as_str()), ("nobody", "rust_one"));
+        t.run(40 * MINUTE).await;
+        assert_eq!((t.noted("Claimed Drop r1"), t.noted("Claimed Drop r2"), t.noted("No progress")), (1, 1, 0));
+        assert_eq!(with(&t), "friend");
+    }
+
+    #[tokio::test]
+    async fn the_next_favorite_streamer_follows_when_one_goes_offline_or_is_removed() {
+        let mut world = two_games();
+        for friend in ["ann", "ben", "cem"] {
+            world.channel(friend, "Chess");
+        }
+        let mut t = nothing_to_earn(world, &["Chess"], &["ann", "ben", "cem"]).await;
+        t.run(MINUTE).await;
+        assert_eq!(with(&t), "ann");
+        t.world(|w| w.live("ann").on = false);
+        t.run(MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.noted("ann went offline")), ("ben", 1));
+        t.say(wish(Wishes::Streamers, "ben", false)).await.unwrap();
+        assert_eq!(with(&t), "nobody");
+        t.run(MINUTE).await;
+        assert_eq!(with(&t), "cem");
+        t.say(Command::Restore { copy: json!({"games": ["Chess"], "streamers": ["cem"], "mode": "priority_list"}) })
+            .await
+            .unwrap();
+        assert_eq!((with(&t).as_str(), &t.state()["points"]), ("nobody", &json!(false)));
+        t.say(points(true)).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(with(&t), "cem");
+        t.say(Command::Pause).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.miner.current.is_none()), ("nobody", true));
+    }
+
+    #[tokio::test]
+    async fn a_favorite_streamer_that_cannot_be_watched_makes_room_for_the_next() {
+        let mut world = two_games();
+        world.channel("ann", "Chess");
+        world.channel("ben", "Chess");
+        world.live("ann").broken = true;
+        let mut t = nothing_to_earn(world, &["Chess"], &["ann", "ben"]).await;
+        t.run(4 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.noted("ann cannot be watched right now")), ("ben", 1));
+    }
+
+    #[tokio::test]
+    async fn a_long_search_does_not_interrupt_the_points() {
+        let games: Vec<String> = (0..120).map(|n| format!("Game {n}")).collect();
+        let mut world = World::new(START);
+        for game in &games {
+            world.campaign(game, game, 48, &[(&format!("drop of {game}"), 15)]);
+        }
+        world.channel("friend", "Chess");
+        let names: Vec<&str> = games.iter().map(String::as_str).collect();
+        let mut t = nothing_to_earn(world, &names, &["friend"]).await;
+        t.run(20 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.noted("Watching friend")), ("friend", 1));
+        assert!(t.world(|w| w.asked("DirectoryPage_Game")) >= 240);
+    }
+
+    #[tokio::test]
+    async fn a_favorite_streamer_that_never_works_does_not_fill_the_log() {
+        let mut world = two_games();
+        world.channel("ann", "Chess");
+        world.live("ann").broken = true;
+        let mut t = nothing_to_earn(world, &["Chess"], &["ann"]).await;
+        t.run(4 * HOUR).await;
+        assert!((3..=8).contains(&t.noted("ann cannot be watched right now")), "{}", t.noted("ann cannot"));
+        t.world(|w| (w.live("ann").broken, w.live("ann").dead) = (false, true));
+        t.run(4 * HOUR).await;
+        assert!((3..=8).contains(&t.noted("ann went offline")), "{}", t.noted("ann went offline"));
+        t.world(|w| (w.live("ann").dead, w.live("ann").refuses) = (false, true));
+        t.run(4 * HOUR).await;
+        let more = t.noted("ann cannot be watched right now");
+        assert!(more <= 14, "{more}");
+        t.world(|w| w.live("ann").refuses = false);
+        t.run(HOUR + 6 * MINUTE).await;
+        assert_eq!(with(&t), "ann");
+    }
+
+    #[tokio::test]
+    async fn an_outage_costs_minutes_and_not_an_hour() {
+        for video_only in [false, true] {
+            let mut world = World::new(START);
+            world.campaign("later", "Rust", 48, &[("r1", 90)]).allowed = vec!["ann".into()];
+            world.campaigns[0].starts = START + 25 * MINUTE;
+            world.channel("ann", "Rust");
+            let mut t = nothing_to_earn(world, &["Rust"], &["ann"]).await;
+            t.run(10 * MINUTE).await;
+            assert_eq!(with(&t), "ann");
+            let outage = |t: &Test, on: bool| {
+                t.world(|w| if video_only { w.live("ann").broken = on } else { w.down = on });
+            };
+            outage(&t, true);
+            t.run(2 * MINUTE).await;
+            outage(&t, false);
+            t.run(6 * MINUTE).await;
+            assert_eq!((with(&t).as_str(), t.noted("ann cannot be watched right now")), ("ann", 1));
+            t.run(5 * MINUTE).await;
+            outage(&t, true);
+            t.run(90).await;
+            outage(&t, false);
+            t.run(7 * MINUTE).await;
+            assert_eq!(t.watching(), "ann");
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_points_off_in_an_outage_leaves_no_problem_behind() {
+        let mut world = two_games();
+        world.channel("friend", "Chess");
+        let mut t = nothing_to_earn(world, &["Chess"], &["friend"]).await;
+        t.run(5 * MINUTE).await;
+        t.world(|w| w.live("friend").broken = true);
+        t.run(25).await;
+        assert_eq!((with(&t).as_str(), t.miner.poll.fails > 0), ("friend", true));
+        t.say(points(false)).await.unwrap();
+        t.world(|w| w.live("friend").broken = false);
+        t.run(10 * MINUTE).await;
+        assert_eq!(t.state()["problem"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn points_go_on_where_a_drop_does_not_count() {
+        let mut world = two_games();
+        world.channels.retain(|c| c.login == "rust_one");
+        world.counts = false;
+        let mut t = nothing_to_earn(world, &["Rust"], &["rust_one"]).await;
+        t.run(5 * MINUTE).await;
+        assert_eq!(t.watching(), "rust_one");
+        t.run(9 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.noted("No progress on rust_one")), ("rust_one", 1));
+        assert_eq!(t.idle(), "Twitch did not count Rust, trying again later");
+    }
+
+    #[tokio::test]
+    async fn a_new_favorite_streamer_alone_starts_no_search() {
+        let mut world = two_games();
+        world.live("rust_one").on = false;
+        world.live("rust_two").on = false;
+        let mut t = Test::new(world, &["Rust"]).await;
+        t.run(MINUTE).await;
+        let before = t.world(|w| w.asked("DirectoryPage_Game"));
+        t.say(wish(Wishes::Streamers, "ann", true)).await.unwrap();
+        t.run(MINUTE).await;
+        assert_eq!(t.world(|w| w.asked("DirectoryPage_Game")), before);
+    }
+
+    #[tokio::test]
+    async fn a_drop_that_counts_elsewhere_does_not_turn_points_into_mining() {
+        let mut world = two_games();
+        world.channel("friend", "Chess");
+        world.live("rust_one").on = false;
+        world.live("rust_two").on = false;
+        let mut t = nothing_to_earn(world, &["Rust"], &["friend"]).await;
+        t.run(6 * MINUTE).await;
+        t.world(|w| w.minutes.insert("r1".into(), 9));
+        t.run(40 * MINUTE).await;
+        assert_eq!((with(&t).as_str(), t.watching().as_str()), ("friend", "nobody"));
+        assert_eq!(t.noted("Twitch also counted"), 0);
     }
 
     #[tokio::test]

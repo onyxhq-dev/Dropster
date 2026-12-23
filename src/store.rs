@@ -44,6 +44,7 @@ pub struct Settings {
     pub claimed: BTreeMap<String, i64>,
     pub never: Vec<String>,
     pub streamers: Vec<String>,
+    pub points: bool,
     pub stars: Vec<String>,
     pub skip: BTreeMap<String, i64>,
     pub rest: Option<Rest>,

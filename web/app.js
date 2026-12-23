@@ -392,7 +392,7 @@ function hero() {
     return [
       art,
       h('h1', {}, S.idle ? said(S.idle.text) : t('Getting ready')),
-      canMine() && S.idle && h('p', { class: 'lead' }, t('Looking again {}.', timed('in', S.idle.next))),
+      S.idle && (canMine() || S.idle.with) && h('p', { class: 'lead' }, t('Looking again {}.', timed('in', S.idle.next)), S.idle.with && [' ', t('Until then Dropster watches {} for channel points.', S.idle.with)]),
       problem,
       h('div', { class: 'acts' }, h('a', { class: 'act', href: '/settings' }, !byList() ? t('Change the mode') : S.games.length ? t('Change your games') : t('Choose games')),
         canMine() && button(t('Look now'), () => tell({ do: 'refresh' }), 'act low')),
@@ -1149,6 +1149,17 @@ function wishes(list, title, text, label, games) {
   ];
 }
 
+function streamers() {
+  return [
+    ...wishes('streamers', t('Favorite streamers'), [t('Watched first when they are live with the right drops.'), ' ', more('modes/#fine-tuning')], t('Name on Twitch')),
+    h('div', { class: 'ticks' }, h('label', { class: 'tick' }, h('input', {
+      type: 'checkbox', id: 'points', data: { key: 'points' }, onchange: async e => {
+        if (!(await tell({ do: 'points', on: e.currentTarget.checked }))) render();
+      },
+    }), h('b', {}, t('Watch them for channel points when there is nothing to earn')))),
+  ];
+}
+
 const clockOf = minute => `${two(Math.floor(minute / 60))}:${two(minute % 60)}`;
 const minuteOf = text => text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
 function schedule() {
@@ -1368,6 +1379,7 @@ function render() {
   }
   slide(spot(left), spot(document.querySelector('nav [aria-current]')));
   document.body.style.setProperty('--k', tone(currentCampaign() ?? campaign(S.queue[0])));
+  $('build').hidden = !S.version.includes('nightly');
   const topic = at === 'settings' ? part(PARTS) : at;
   const about = topic !== 'mining' ? topic : at === 'settings' ? 'modes' : S.account ? 'mining' : 'start';
   for (const a of document.querySelectorAll('[data-docs]')) a.href = manual(a.dataset.docs || `${about}/`);
@@ -1387,7 +1399,7 @@ function render() {
     draw('channels', [S.channels, channel], channels);
     draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
-    $('channels').hidden = !S.account || !canMine();
+    $('channels').hidden = !S.account || !canMine() || Boolean(S.idle?.with);
   } else if (at === 'campaigns') {
     loadCatalog();
     draw('filter', [filter, catalogAt], filters);
@@ -1416,7 +1428,8 @@ function render() {
     else {
       draw('modes', S.mode, modes);
       draw('pause', [S.paused, Boolean(S.resting), S.rest], pauser);
-      draw('streamers', S.streamers, () => wishes('streamers', t('Favorite streamers'), [t('Watched first when they are live with the right drops.'), ' ', more('modes/#fine-tuning')], t('Name on Twitch')));
+      draw('streamers', S.streamers, streamers);
+      $('points').checked = S.points;
       $('never').hidden = byList();
       if (!byList()) draw('never', S.never, () => wishes('never', t('Never mine these games'), [t('The automatic modes leave them out.'), ' ', more('modes/#fine-tuning')], t('Name of the game'), true));
       $('list').hidden = !byList();

@@ -76,7 +76,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
 | `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
 
-Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the Documentation button and the icon for the phone come with the release after 0.1.2. `nightly` has them already.
+Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the Documentation button, the icon for the phone and channel points from your favorite streamers come with the release after 0.1.2. `nightly` has them already.
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
@@ -135,7 +135,7 @@ The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops
 ## Fine tuning
 
 - Campaigns, the three dots next to a game: make it a favorite, never mine it, or leave out single campaigns and rewards.
-- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops. Type a part of a name and pick the channel.
+- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops. Type a part of a name and pick the channel. If you want, Dropster also watches them for channel points when there is nothing to earn.
 - Mining, Show the plan: what gets mined when, and which drops won't finish in time.
 - Activity, Statistics: drops, hours and channel points per week. The bonus chests of the watched channel are opened by themselves. Days follow the time zone of the container, set `TZ` if they are off.
 - Activity, Codes: rewards that are codes, with their game and a button that copies the code and opens the website where you redeem it.
@@ -174,7 +174,7 @@ In Home Assistant the same address works as a `rest` sensor.
 
 On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay.
 
-The notifications on the page show when a new version is out, and on `nightly` when a new build is. For that Dropster asks GitHub for the last release or the last build about every 6 hours, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent.
+The notifications on the page show when a new version is out, and on `nightly` when a new build is. For that Dropster asks GitHub for the last release or the last build about every 6 hours, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent. On `nightly` the side bar says so, the number of the build is under Settings, General.
 
 ## Good to know
 
