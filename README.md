@@ -174,7 +174,7 @@ In Home Assistant the same address works as a `rest` sensor.
 
 On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay.
 
-The notifications on the page show when a new version is out, and on `nightly` when a new build is. For that Dropster asks GitHub for the last release or the last build about once a day, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent.
+The notifications on the page show when a new version is out, and on `nightly` when a new build is. For that Dropster asks GitHub for the last release or the last build about every 6 hours, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent.
 
 ## Good to know
 

@@ -751,7 +751,7 @@ async fn newest(State(app): Shared) -> Json<Option<String>> {
     let mut known = app.newest.lock().await;
     if known.0 <= now() {
         *known = match look(&app.web.crew.http, nightly()).await {
-            Some(found) => (now() + 86400, found),
+            Some(found) => (now() + 6 * 3600, found),
             None => (now() + 3600, known.1.take()),
         };
     }

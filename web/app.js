@@ -1512,7 +1512,7 @@ function lookUp() {
     render();
   }).catch(() => {});
 }
-setInterval(lookUp, 6 * 3600 * 1000);
+setInterval(lookUp, 3600 * 1000);
 
 async function start() {
   let hello;
