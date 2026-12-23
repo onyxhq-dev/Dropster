@@ -5,7 +5,7 @@ use dropster::crew::Crew;
 use dropster::error::{Error, Result};
 use dropster::http::Http;
 use dropster::vault::Vault;
-use dropster::web::{SLOW, Web, listen, router, serve};
+use dropster::web::{SLOW, Web, listen, router, serve, version};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -34,7 +34,7 @@ async fn run(port: u16) -> Result<()> {
     let (router, mode) = router(Web { password, crew: crew.clone(), slow: SLOW })?;
     let listener = listen((std::net::Ipv4Addr::UNSPECIFIED, port).into())
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
-    println!("Dropster {} is on port {port}", env!("CARGO_PKG_VERSION"));
+    println!("Dropster {} is on port {port}", version());
     if crew.vault.sorted {
         println!("The files in the data folder are now sorted into config, logs and cache");
     }

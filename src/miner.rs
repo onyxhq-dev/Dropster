@@ -1931,7 +1931,7 @@ impl Miner {
         let idle = (account.is_some() && current.is_none() && !settings.paused && resting.is_none())
             .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due)}));
         let state = json!({
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::web::version(),
             "seat": self.id,
             "account": account.map(|a| json!({"login": a.login, "imported": a.client_id == ANDROID})),
             "code": self.code.as_ref().map(|c| json!({"code": c.device.user_code, "uri": c.device.uri, "expires": c.expires})),

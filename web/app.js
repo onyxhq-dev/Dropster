@@ -458,7 +458,7 @@ function notices() {
     h('p', {}, `${day(e.at)}, ${hour(e.at)}`)), close([newsId(e)], said(e.text))));
   const update = newest && h('li', {}, picture('/app.png', 'pic'), h('div', {}, h('b', {}, t('Dropster {} is out', newest)),
     h('p', {}, t('You have {}. Update the container to get it.', S.version)),
-    link(t('What is new'), `https://github.com/onyxhq-dev/Dropster/releases/tag/v${newest}`, 'small out')));
+    link(t('What is new'), `https://github.com/onyxhq-dev/Dropster/${newest.startsWith('nightly') ? 'commits/main' : `releases/tag/v${newest}`}`, 'small out')));
   return [h('div', { class: 'top' }, h('h2', {}, t('Notifications')),
     rows.length + fresh.length > 1 && button(t('Delete all'), () => hide(notes()), 'act low')), update || rows.length + fresh.length ? h('ul', {}, update, rows, fresh)
     : h('p', { class: 'empty' }, t('Nothing needs you right now.'), ' ', more('mining/#notifications'))];

@@ -4,6 +4,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY web ./web
+ARG NIGHTLY
 RUN cargo build --release --locked && mkdir /empty
 
 FROM scratch

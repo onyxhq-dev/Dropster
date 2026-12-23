@@ -34,6 +34,7 @@ use tower_service::Service;
 use crate::campaign::now;
 use crate::crew::Crew;
 use crate::error::Result;
+use crate::http::Http;
 use crate::import::token_from_cookies;
 use crate::miner::Command;
 use crate::vault::{GUARDED, SALT, Vault, stretch};
@@ -65,6 +66,7 @@ const ENDS: [&str; 9] =
     [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".fritz.box", ".ts.net"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NEWEST: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/releases/latest";
+const BUILDS: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/actions/workflows/packages.yml/runs?branch=main&status=success&per_page=1";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
      img-src 'self' data: https://static-cdn.jtvnw.net; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
@@ -644,7 +646,7 @@ async fn hello(State(app): Shared, request: HttpRequest) -> Json<Value> {
     let (signed_in, door, vault) = (app.signed_in(&request), app.door(), &app.web.crew.vault);
     Json(json!({
         "password": door.as_ref().map_or("none", |door| door.name()), "signed_in": signed_in,
-        "refused": app.refused(&request), "now": now(), "version": signed_in.then_some(VERSION), "build": app.build,
+        "refused": app.refused(&request), "now": now(), "version": signed_in.then(version), "build": app.build,
         "widget": door.filter(|_| signed_in).map(|door| door.sign(WIDGET)),
         "closed": vault.closed, "encrypted": signed_in.then(|| vault.encrypted()),
     }))
@@ -720,19 +722,36 @@ async fn search(State(app): Shared, Json(name): Json<String>) -> Response {
     }
 }
 
+fn nightly() -> Option<u64> {
+    option_env!("NIGHTLY")?.parse().ok()
+}
+
+pub fn version() -> String {
+    nightly().map_or(VERSION.into(), |build| format!("{VERSION} nightly {build}"))
+}
+
 fn newer(version: &str) -> bool {
     let numbers = |v: &str| v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>();
     numbers(version).is_some_and(|found| found.len() == 3 && Some(found) > numbers(VERSION))
 }
 
+async fn look(http: &Http, nightly: Option<u64>) -> Option<Option<String>> {
+    let address = if nightly.is_some() { BUILDS } else { NEWEST };
+    let answer = http.send(|c| c.get(address).header("user-agent", "Dropster")).await;
+    let (_, body) = answer.ok().filter(|(status, _)| *status == 200)?;
+    let told: Value = serde_json::from_slice(&body).ok()?;
+    let Some(mine) = nightly else {
+        return Some(told["tag_name"].as_str()?.strip_prefix('v').filter(|v| newer(v)).map(str::to_owned));
+    };
+    let last = told["workflow_runs"][0]["run_number"].as_u64()?;
+    Some((last > mine).then(|| format!("nightly {last}")))
+}
+
 async fn newest(State(app): Shared) -> Json<Option<String>> {
     let mut known = app.newest.lock().await;
     if known.0 <= now() {
-        let answer = app.web.crew.http.send(|c| c.get(NEWEST).header("user-agent", "Dropster")).await;
-        let body = answer.ok().filter(|(status, _)| *status == 200).map(|(_, body)| body).unwrap_or_default();
-        let release: Value = serde_json::from_slice(&body).unwrap_or_default();
-        *known = match release["tag_name"].as_str() {
-            Some(tag) => (now() + 86400, tag.strip_prefix('v').filter(|v| newer(v)).map(str::to_owned)),
+        *known = match look(&app.web.crew.http, nightly()).await {
+            Some(found) => (now() + 86400, found),
             None => (now() + 3600, known.1.take()),
         };
     }
@@ -804,7 +823,6 @@ mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
     use crate::crew::{Person, Seat};
-    use crate::http::Http;
     use crate::miner::Request;
     use crate::vault::tests::{KEY, files, holds};
     use reqwest::{Client, RequestBuilder, Response};
@@ -2221,6 +2239,33 @@ mod tests {
                 assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (200, found.clone()), "{body}");
             }
             assert_eq!(*asked.lock().unwrap(), ["/api.github.com/repos/onyxhq-dev/Dropster/releases/latest"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_nightly_build_looks_for_a_later_build_and_not_for_a_release() {
+        let runs = |number: Value| json!({"total_count": 1, "workflow_runs": [{"run_number": number}]}).to_string();
+        for (status, body, found) in [
+            (200, runs(json!(27)), Some(Some("nightly 27"))),
+            (200, runs(json!(26)), Some(None)),
+            (200, runs(json!(25)), Some(None)),
+            (200, runs(json!("27")), None),
+            (200, json!({"total_count": 0, "workflow_runs": []}).to_string(), None),
+            (200, json!({"tag_name": "v999.0.1"}).to_string(), None),
+            (200, "busy".into(), None),
+            (403, runs(json!(27)), None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let http = Http::fake(listener.local_addr().unwrap());
+            let text = body.clone();
+            let github = Router::new().fallback(move |request: HttpRequest| async move {
+                let builds = "/repos/onyxhq-dev/Dropster/actions/workflows/packages.yml/runs";
+                let asked = request.uri().to_string();
+                assert_eq!(asked, format!("/api.github.com{builds}?branch=main&status=success&per_page=1"));
+                (StatusCode::from_u16(status).unwrap(), text)
+            });
+            tokio::spawn(async move { axum::serve(listener, github).await });
+            assert_eq!(look(&http, Some(26)).await, found.map(|f| f.map(str::to_owned)), "{status} {body}");
         }
     }
 

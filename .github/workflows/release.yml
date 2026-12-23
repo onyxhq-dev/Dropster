@@ -102,3 +102,14 @@ jobs:
             echo "How to install or update it is in the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme)."
           } > notes.md
           gh release create "v$VERSION" --target "$COMMIT" --title "Dropster $VERSION" --notes-file notes.md
+
+  nightly:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run packages.yml --repo "$GITHUB_REPOSITORY" --ref main

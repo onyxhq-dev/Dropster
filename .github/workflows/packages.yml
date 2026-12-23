@@ -51,8 +51,11 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Build
+        env:
+          NIGHTLY: ${{ !inputs.version && github.run_number || '' }}
         run: |
           docker build -t dropster \
+            --build-arg NIGHTLY \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
             --label org.opencontainers.image.licenses=AGPL-3.0-only \
@@ -92,7 +95,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          echo "TAGS=nightly${VERSION:+ $VERSION latest}" >> "$GITHUB_ENV"
+          echo "TAGS=${VERSION:-nightly}${VERSION:+ latest}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
