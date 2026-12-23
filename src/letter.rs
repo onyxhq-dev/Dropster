@@ -23,6 +23,9 @@ pub enum About {
     Trouble,
     Link,
     Campaigns,
+    Stuck,
+    Late,
+    Week,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,7 +37,8 @@ pub struct Letters {
 
 impl Letters {
     pub fn bound(&mut self) {
-        let all = [About::Claimed, About::Trouble, About::Link, About::Campaigns];
+        use About::*;
+        let all = [Claimed, Trouble, Link, Campaigns, Stuck, Late, Week];
         self.about = all.into_iter().filter(|a| self.about.contains(a)).collect();
         if self.lang.len() > LANG {
             self.lang.clear();
@@ -108,6 +112,9 @@ pub fn words(lang: &str, text: &str) -> String {
     };
     if let Some(same) = list.said.get(text) {
         return same.clone();
+    }
+    if let Some(rest) = text.strip_prefix("Kick ") {
+        return words(lang, &format!("Twitch {rest}")).replacen("Twitch", "Kick", 1);
     }
     let mut rules: Vec<_> = list.said.iter().filter(|(rule, _)| rule.contains("{}")).collect();
     rules.sort_by_key(|(rule, _)| std::cmp::Reverse(rule.len()));
@@ -269,7 +276,15 @@ mod tests {
         for (lang, _) in WORDS {
             let text = words(lang, "Claimed Skin (blue) (Rust)");
             assert!(text.contains("Skin") && text.contains("Rust)") && !text.starts_with("Claimed"), "{text}");
-            assert_ne!(words(lang, "Twitch ended the login, sign in again"), "Twitch ended the login, sign in again");
+            for brand in ["Twitch", "Kick"] {
+                for said in ["ended the login, sign in again", "did not count Rust (Hat), trying again in an hour"] {
+                    let (text, other) = (format!("{brand} {said}"), words(lang, &format!("{brand} {said}")));
+                    assert!(other != text && other.matches(brand).count() == 1, "{lang}: {other}");
+                }
+            }
+            for late in ["Not enough time left for Hat (Rust)", "Last week: drops 3, hours 4, channel points 50"] {
+                assert_ne!(words(lang, late), late, "{lang}");
+            }
         }
         assert_eq!(words("de", "Something new"), "Something new");
         assert_eq!(words("en", "Claimed Skin (Rust)"), "Claimed Skin (Rust)");

@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::kick::KICK;
 use crate::vault::{Vault, erase};
 
 pub const TV: &str = "ue6666qo983tsx6so1t0vnawi233wa";
@@ -52,7 +54,12 @@ pub fn load(vault: &Vault, dir: &Path) -> Result<Option<Account>> {
     let Some(body) = vault.read(&path)? else {
         return Ok(None);
     };
-    let account = serde_json::from_slice(&body).ok();
+    let account = serde_json::from_slice(&body).ok().and_then(|mut all: Value| {
+        if let Some(session) = all.get_mut("session").map(Value::take) {
+            all["access_token"] = session;
+        }
+        serde_json::from_value(all).ok()
+    });
     if account.is_none() {
         let _ = fs::rename(&path, dir.join(format!("{FILE}.broken")));
     }
@@ -65,7 +72,12 @@ pub fn forget(dir: &Path) -> Result<()> {
 
 impl Account {
     pub fn save(&self, vault: &Vault, dir: &Path) -> Result<()> {
-        vault.write(&dir.join(FILE), &serde_json::to_vec(self).expect("plain texts"))
+        let mut all = serde_json::to_value(self).expect("plain texts");
+        if self.client_id == KICK {
+            all["session"] = all["access_token"].take();
+            all["access_token"] = "".into();
+        }
+        vault.write(&dir.join(FILE), all.to_string().as_bytes())
     }
 }
 
@@ -250,5 +262,15 @@ pub(crate) mod tests {
         assert!(matches!(read_poll(400, br#"{"message":"invalid device code"}"#), Err(Error::Login)));
         assert!(matches!(read_poll(503, b""), Err(Error::Status(503))));
         assert_eq!(read_poll(200, br#"{"access_token":"a","refresh_token":"r"}"#).unwrap().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn an_older_version_never_finds_the_kick_login() {
+        let (dir, mut kick) = (temp_dir(), sample());
+        (kick.client_id, kick.access_token) = (KICK.into(), "kat_SECRET".into());
+        kick.save(&Vault::open(&dir, None), &dir).unwrap();
+        let saved: Account = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!((saved.access_token.as_str(), saved.login.as_str()), ("", "someone"));
+        assert_eq!(load(&Vault::open(&dir, None), &dir).unwrap().unwrap().access_token, "kat_SECRET");
     }
 }

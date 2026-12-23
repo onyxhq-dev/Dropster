@@ -3,9 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ const CLAIMS: usize = 100;
 const REPEAT: i64 = 60 * 60;
 const SKIPS: usize = 500;
 const TEXT: usize = 300;
+const MORNING: i8 = 9;
 const ID: usize = 200;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -37,6 +38,7 @@ pub enum Mode {
 #[serde(default)]
 pub struct Settings {
     pub login: Option<String>,
+    pub kick: bool,
     pub mode: Mode,
     pub games: Vec<String>,
     pub pick: Option<String>,
@@ -156,6 +158,13 @@ pub struct Day {
     pub points: i64,
 }
 
+pub struct Week {
+    pub told: String,
+    pub seconds: i64,
+    pub drops: u32,
+    pub points: i64,
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -204,8 +213,7 @@ impl Store {
     }
 
     fn day(&mut self, now: i64) -> &mut Day {
-        let zone = std::env::var("TZ").ok().and_then(|z| TimeZone::get(&z).ok()).unwrap_or(TimeZone::UTC);
-        let date = Timestamp::from_second(now).unwrap_or_default().to_zoned_datetime(zone).date().to_string();
+        let date = here(now).date().to_string();
         if self.stats.days.len() >= DAYS && !self.stats.days.contains_key(&date) {
             self.stats.days.pop_first();
         }
@@ -222,6 +230,23 @@ impl Store {
 
     pub fn points(&mut self, now: i64, points: i64) {
         self.day(now).points += points;
+    }
+
+    pub fn last_week(&self, now: i64) -> Option<Week> {
+        let time = here(now);
+        let today = time.date();
+        if today.weekday() != Weekday::Monday || time.hour() < MORNING {
+            return None;
+        }
+        let first = today.checked_sub(7.days()).ok()?.to_string();
+        let mut week = Week { told: today.to_string(), seconds: 0, drops: 0, points: 0 };
+        for day in self.stats.days.range(first..week.told.clone()).map(|(_, day)| day) {
+            week.points += day.points;
+            for (seconds, drops) in day.games.values() {
+                (week.seconds, week.drops) = (week.seconds + seconds, week.drops + drops);
+            }
+        }
+        Some(week)
     }
 
     pub fn save_stats(&self) {
@@ -266,6 +291,11 @@ impl Store {
             println!("{e}");
         }
     }
+}
+
+fn here(now: i64) -> ZonedDateTime {
+    let zone = std::env::var("TZ").ok().and_then(|z| TimeZone::get(&z).ok()).unwrap_or(TimeZone::UTC);
+    Timestamp::from_second(now).unwrap_or_default().to_zoned_datetime(zone)
 }
 
 fn short(text: &str) -> String {

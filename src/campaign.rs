@@ -266,6 +266,7 @@ struct RawAward {
 }
 
 const PICTURES: &str = "https://static-cdn.jtvnw.net/";
+const HOSTS: [&str; 3] = [PICTURES, "https://ext.cdn.kick.com/", "https://files.kick.com/"];
 pub const MOST_CAMPAIGNS: usize = 2000;
 pub const MOST_LISTED: usize = 5 * MOST_CAMPAIGNS;
 pub const MOST_DROPS: usize = 500;
@@ -283,7 +284,7 @@ pub(crate) fn label(name: &str) -> String {
 
 pub(crate) fn picture(address: Option<String>) -> String {
     let plain = |a: &String| a.len() <= LONGEST_ADDRESS && a.bytes().all(|b| b.is_ascii_graphic());
-    address.filter(|a| a.starts_with(PICTURES) && plain(a)).unwrap_or_default()
+    address.filter(|a| HOSTS.iter().any(|host| a.starts_with(host)) && plain(a)).unwrap_or_default()
 }
 
 pub(crate) fn site(address: Option<&str>) -> Option<String> {

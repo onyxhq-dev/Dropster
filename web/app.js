@@ -10,7 +10,8 @@ const MODES = [
 ];
 const PARTS = [['mining', 'Mining'], ['messages', 'Messages'], ['accounts', 'Accounts'], ['general', 'General']];
 const VIEWS = [['log', 'Log'], ['statistics', 'Statistics'], ['codes', 'Codes']];
-const ABOUT = [['claimed', 'Drop claimed'], ['link', 'Drop waits for a linked account'], ['campaigns', 'Campaign of a favorite game'], ['trouble', 'Login ended']];
+const ABOUT = [['claimed', 'Drop claimed'], ['link', 'Drop waits for a linked account'], ['campaigns', 'Campaign of a favorite game'], ['trouble', 'Login ended'],
+  ['stuck', 'Drop does not count'], ['late', "Drop won't finish in time"], ['week', 'Summary every Monday']];
 const CHARTS = [['drops', 'Drops'], ['watched', 'Hours'], ['points', 'Channel points']];
 const ACCENTS = ['#e5484d', '#e8590c', '#2f9e44', '#0c8599', '#3b82f6', '#8b5cf6', '#d6409f'];
 const FILTERS = [['linked', 'Linked'], ['not', 'Not linked'], ['event', 'Events'], ['soon', 'Coming soon'], ['all', 'All']];
@@ -65,9 +66,12 @@ function gaps(parts, text) {
   }
   return at < end ? [...found, text.slice(at, end)] : null;
 }
+const KICK = /^(Kick .*|Signed (in to|out of) Kick|This is not a Kick name)$/;
+const here = text => (S.kick ? text.replace('Twitch', 'Kick') : text);
 function said(text) {
   if (words.said[text]) return words.said[text];
   if (typeof text !== 'string' || text.length > 1000) return text;
+  if (KICK.test(text)) return said(text.replace('Kick', 'Twitch')).replace('Twitch', 'Kick');
   for (const [parts, to] of rules) {
     const found = gaps(parts, text);
     if (found) return fill(to, found);
@@ -240,7 +244,7 @@ const timed = (kind, value = '') => h('span', { data: { t: `${kind}:${value}` } 
 function timedText(kind, value) {
   const left = value - now();
   if (kind === 'left') return secondsLeft(currentDrop()) > 0 ? clock(secondsLeft(currentDrop())) : t('Almost there.');
-  if (kind === 'yours') return secondsLeft(currentDrop()) > 0 ? ` ${t(daysAfter(currentDrop()) ? 'left for today' : "until it's yours")}` : ` ${t('Twitch still has to confirm it.')}`;
+  if (kind === 'yours') return secondsLeft(currentDrop()) > 0 ? ` ${t(daysAfter(currentDrop()) ? 'left for today' : "until it's yours")}` : ` ${here(t('Twitch still has to confirm it.'))}`;
   if (kind === 'need') return dropTime(value);
   if (kind === 'clock') return clock(left);
   if (kind === 'in') return left > 45 ? t('in {}', long(left)) : t('in a moment');
@@ -256,18 +260,19 @@ const campaign = id => S.campaigns.find(c => c.id === id);
 const currentCampaign = () => S.current && campaign(S.current.campaign);
 const currentDrop = () => currentCampaign()?.drops.find(d => d.id === S.current.drop);
 const lastSign = () => S.current.confirmed ?? S.current.since;
-const ahead = () => (S.current ? Math.max(0, Math.min(now(), lastSign() + 180) - S.current.from) : 0);
+const lag = () => (S.kick ? 300 : 180);
+const ahead = () => (S.current ? Math.max(0, Math.min(now(), lastSign() + lag()) - S.current.from) : 0);
 const counted = (c, drop) => c.id === S.current?.campaign && (!c.event || drop.id === S.current.drop);
 const secondsLeft = drop => (drop ? Math.max(0, drop.need * 60 - ahead()) : 0);
 const daysAfter = drop => (drop ? drop.times - drop.done - 1 : 0);
-const waiting = () => now() - lastSign() > 180;
+const waiting = () => now() - lastSign() > lag();
 const timedDrops = c => c.drops.filter(d => d.required > 0 && !d.sub).sort((a, b) => a.required - b.required);
 const onTrack = c => timedDrops(c).filter(d => !d.skip || d.claimed);
 const startOf = (c, drop) => (c.event ? 0 : Math.max(0, ...onTrack(c).map(d => d.required).filter(r => r < drop.required)));
 
 function watching() {
   if (!S.current) return '';
-  if (waiting()) return t('Waiting for Twitch to count this on {}', S.current.channel);
+  if (waiting()) return here(t('Waiting for Twitch to count this on {}', S.current.channel));
   if (!S.current.confirmed) return t('Starting on {}', S.current.channel);
   if (currentCampaign()?.event) return t('Watching {} for {}', S.current.channel, currentCampaign().game);
   return t('Watching {} play {}', S.current.channel, currentCampaign()?.game ?? '');
@@ -367,14 +372,15 @@ function hero() {
       h('h1', {}, S.signed_out ? t('Sign in again') : t('Sign in with Twitch')),
       h('p', { class: 'lead' }, S.signed_out ? said(S.signed_out) : t('You confirm a code on Twitch. Dropster never sees your password.')),
       problem,
-      h('div', { class: 'acts' }, button(t('Get a code'), () => tell({ do: 'sign_in' })),
-        h('a', { class: 'act low', href: '/settings/accounts' }, t('Move from TwitchDropsMiner'))),
+      h('div', { class: 'acts' }, S.kick ? h('a', { class: 'act', href: '/settings/accounts' }, t('Sign in')) : [button(t('Get a code'), () => tell({ do: 'sign_in' })),
+        h('a', { class: 'act low', href: '/settings/accounts' }, t('Move from TwitchDropsMiner')),
+        !S.signed_out && h('a', { class: 'act low', href: '/settings/accounts' }, t('Sign in with Kick'))]),
     ];
   }
   if (S.paused) {
     return [
       h('h1', {}, t('Paused')),
-      h('p', { class: 'lead' }, t('Nothing is being watched. What you have earned so far stays on Twitch.')),
+      h('p', { class: 'lead' }, here(t('Nothing is being watched. What you have earned so far stays on Twitch.'))),
       problem,
       h('div', { class: 'acts' }, button(t('Resume'), () => tell({ do: 'resume' }))),
     ];
@@ -511,7 +517,7 @@ function bell() {
 
 function tracks() {
   return S.mining.map(campaign).filter(Boolean).map((c, i) => h('div', { css: { '--k': tone(c) } },
-    i > 0 && h('h3', {}, t('Twitch also counts {}: {}', c.game, called(c, d => !d.claimed && (!d.wear || d.worn)))), track(c)));
+    i > 0 && h('h3', {}, here(t('Twitch also counts {}: {}', c.game, called(c, d => !d.claimed && (!d.wear || d.worn))))), track(c)));
 }
 
 function shelf() {
@@ -557,8 +563,8 @@ const only = names => [...new Set(names.filter(Boolean))];
 const called = (c, which = () => true) => (c.name === c.game && only(c.drops.filter(which).map(d => d.name)).join(', ')) || c.name;
 const has = (list, game) => list.some(g => same(g, game));
 const isPicked = game => has(S.games, game);
-const linkOf = c => (c.free || c.linked ? 'linked' : c.linked === false ? 'not' : 'unknown');
-const linkPage = c => linkOf(c) === 'not' && !/^https:\/\/(www\.)?twitch\.tv\/?$/.test(c.link_url) && c.link_url;
+const linkOf = c => (c.free || c.linked ? 'linked' : c.linked === false ? 'not' : S.kick && c.drops.some(d => d.claimed) ? 'linked' : 'unknown');
+const linkPage = c => (linkOf(c) === 'not' || (S.kick && linkOf(c) === 'unknown')) && !/^https:\/\/(www\.)?twitch\.tv\/?$/.test(c.link_url) && c.link_url;
 const inTime = d => !d.claimed && now() + d.need * 60 <= d.ends;
 const soon = c => c.starts > now();
 const starts = c => t('Starts {}', new Date(c.starts * 1000).toLocaleString(local, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
@@ -650,11 +656,13 @@ function modes() {
     }), h('b', {}, t(name)), h('small', {}, t(text))));
 }
 
+const kinds = () => FILTERS.filter(([id]) => !S.kick || ['soon', 'all'].includes(id));
+const sieve = () => (kinds().some(([id]) => id === filter) ? filter : 'all');
 const fits = (c, id) => id === 'all' || (soon(c) ? id === 'soon' : id === 'event' ? c.event : linkOf(c) === id);
 function filters() {
   const count = id => (catalog ?? []).filter(c => fits(c, id)).length;
-  return FILTERS.map(([id, name]) => h('button', {
-    type: 'button', 'aria-pressed': String(filter === id), data: { key: id },
+  return kinds().map(([id, name]) => h('button', {
+    type: 'button', 'aria-pressed': String(sieve() === id), data: { key: id },
     onclick: () => {
       filter = id;
       render();
@@ -665,10 +673,10 @@ function filters() {
 function noCampaign() {
   if (!catalog.length) return t('The list has not been read yet.');
   if ($('search').value.trim()) return t('No running campaign for this search.');
-  if (filter === 'event') return t('No event is running right now.');
-  if (filter === 'soon') return t('Nothing is announced right now.');
+  if (sieve() === 'event') return t('No event is running right now.');
+  if (sieve() === 'soon') return t('Nothing is announced right now.');
   if (!S.account) return t('Sign in to Twitch to see which games you have linked.');
-  return filter === 'linked' ? t('No running campaign for a game you have linked.') : t('Every running campaign is for a game you have linked.');
+  return sieve() === 'linked' ? t('No running campaign for a game you have linked.') : t('Every running campaign is for a game you have linked.');
 }
 
 function entry(c, page) {
@@ -700,8 +708,8 @@ function catalogRows() {
   if (!catalog) return h('li', { class: 'empty' }, t('Reading the list.'));
   const words = plain($('search').value);
   const games = new Map();
-  for (const c of catalog.filter(c => fits(c, filter))) games.set(c.game, [...(games.get(c.game) ?? []), c]);
-  const rows = [...games].filter(([game]) => plain(game).includes(words)).sort(([a, [x]], [b, [y]]) => (filter === 'soon' && x.starts - y.starts) || a.localeCompare(b, local));
+  for (const c of catalog.filter(c => fits(c, sieve()))) games.set(c.game, [...(games.get(c.game) ?? []), c]);
+  const rows = [...games].filter(([game]) => plain(game).includes(words)).sort(([a, [x]], [b, [y]]) => (sieve() === 'soon' && x.starts - y.starts) || a.localeCompare(b, local));
   if (!rows.length) return h('li', { class: 'empty' }, noCampaign());
   return rows.map(([game, list]) => {
     const page = list.map(linkPage).find(Boolean);
@@ -716,7 +724,7 @@ function catalogRows() {
           render();
         },
       }, icon('more'))),
-      h('div', { class: 'camp' }, S.account && list.some(c => !soon(c) && linkOf(c) === 'unknown') && h('small', {}, t('Twitch does not say yet whether you have linked it.')),
+      h('div', { class: 'camp' }, S.account && list.some(c => !soon(c) && linkOf(c) === 'unknown') && h('small', {}, S.kick ? t('Kick only says when you claim whether you have linked it.') : t('Twitch does not say yet whether you have linked it.')),
         first, second,
         more.length > 0 && h('details', { open: opened.has(game), ontoggle: e => opened[e.currentTarget.open ? 'add' : 'delete'](game) },
           h('summary', { data: { key: 'more' + game } }, t(more.length > 1 ? '{} more campaigns' : '{} more campaign', more.length)), more)));
@@ -771,7 +779,7 @@ async function loadPlan() {
 }
 
 function plan() {
-  if (!S.account) return h('p', { class: 'empty' }, t('Sign in to Twitch first.'));
+  if (!S.account) return h('p', { class: 'empty' }, t('Sign in first.'));
   if (!plans) return h('p', { class: 'empty' }, t('Reading the list.'));
   const of = id => campaign(id) ?? catalog?.find(c => c.id === id);
   const gifts = (c, ids) => c.drops.filter(d => ids.includes(d.id)).map(d => {
@@ -902,7 +910,7 @@ function codes() {
       h('div', {}, h('b', {}, c.name), c.code && h('code', {}, c.code), h('small', {}, [c.game, day(c.at)].filter(Boolean).join(', '))),
       h('div', { class: 'do' }, redeem(c), c.code && button(t('Copy'), () => copy(c.code), 'small', 'code' + c.code)))))
       : h('p', { class: 'empty' }, t('No codes yet.')),
-    h('div', { class: 'acts' }, link(t('Open the inventory on Twitch'), 'https://www.twitch.tv/drops/inventory', 'act low')));
+    h('div', { class: 'acts' }, link(here(t('Open the inventory on Twitch')), S.kick ? 'https://kick.com/drops/inventory' : 'https://www.twitch.tv/drops/inventory', 'act low')));
 }
 
 const PAGE = { claimed: 35, events: 20 };
@@ -1007,7 +1015,7 @@ function accounts() {
   return [
     h('ul', { class: 'crew' }, list.map(p => h('li', {}, h('button', {
       type: 'button', class: 'me', 'aria-current': p.id === seat && 'true', data: { key: 'seat' + p.id }, onclick: () => (p.id === seat ? shut('people') : go(p.id)),
-    }, face(p), h('b', {}, p.login ?? t('New account')), h('small', {}, said(p.text)))))),
+    }, face(p), h('b', {}, p.login ?? t('New account')), h('small', {}, p.kick && 'Kick, ', said(p.text)))))),
     h('div', { class: 'items' }, name() && item('add', t('Add account'), add),
       name() ? item('leave', t('Sign out {}', name()), leave) : seat !== 1 && item('leave', t('Remove this account'), leave)),
   ];
@@ -1034,6 +1042,27 @@ async function readFiles(files) {
   render();
 }
 
+const token = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true, data: { key: 'token' } });
+async function useKick(e) {
+  e.preventDefault();
+  const own = !S.account && (S.kick || !name());
+  try {
+    const id = own ? seat : Number(await ask('/api/add', ''));
+    await ask(`/api/command/${id}`, JSON.stringify({ do: 'kick', token: token.value }));
+    token.value = '';
+    if (id !== seat) go(id);
+    visit('/mining');
+  } catch (e) {
+    toast(e.message);
+  }
+}
+function kickPart() {
+  token.placeholder = token.ariaLabel = t('Session token');
+  return h('div', { class: 'block' }, h('h2', {}, 'Kick'),
+    h('p', { class: 'dim' }, t('Paste the session token from your browser. It opens your whole Kick account, so never share it.'), ' ', more('accounts/#kick')),
+    h('form', { class: 'ask', onsubmit: useKick }, token, h('button', { class: 'act low' }, t('Sign in'))));
+}
+
 function crewPart() {
   const games = found.games;
   const take = list => async () => {
@@ -1045,7 +1074,8 @@ function crewPart() {
     h('div', { class: 'block' }, h('h2', {}, t('Accounts')),
       h('p', { class: 'dim' }, t('Every account mines at the same time.'), ' ', more('accounts/#more-accounts')),
       accounts(),
-      !S.account && h('div', { class: 'acts' }, button(t('Get a code'), async () => (await tell({ do: 'sign_in' })) && visit('/mining')))),
+      !S.account && !S.kick && h('div', { class: 'acts' }, button(t('Get a code'), async () => (await tell({ do: 'sign_in' })) && visit('/mining')))),
+    kickPart(),
     h('div', { class: 'block' }, h('h2', {}, t('Move from TwitchDropsMiner')),
       h('p', { class: 'dim' }, S.account?.imported && `${t('The login of {} comes from TwitchDropsMiner.', S.account.login)} `, t('Close the original first, then choose its cookies.jar and settings.json.'), ' ', more('accounts/#move-from-twitchdropsminer')),
       h('div', { class: 'acts' }, button(t('Choose files'), () => {
@@ -1128,7 +1158,7 @@ function finder(input, list) {
 }
 
 function wishes(list, title, text, label, games) {
-  const find = list === 'streamers';
+  const find = list === 'streamers' && !S.kick;
   const input = h('input', {
     type: 'text', name: 'name', placeholder: label, 'aria-label': label, list: games && 'all-games', autocomplete: 'off', data: { key: 'wish' + list },
     ...(find && { role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'found', spellcheck: 'false', autocapitalize: 'none' }),
@@ -1151,12 +1181,12 @@ function wishes(list, title, text, label, games) {
 
 function streamers() {
   return [
-    ...wishes('streamers', t('Favorite streamers'), [t('Watched first when they are live with the right drops.'), ' ', more('modes/#fine-tuning')], t('Name on Twitch')),
-    h('div', { class: 'ticks' }, h('label', { class: 'tick' }, h('input', {
+    ...wishes('streamers', t('Favorite streamers'), [t('Watched first when they are live with the right drops.'), ' ', more('modes/#fine-tuning')], here(t('Name on Twitch'))),
+    !S.kick && h('div', { class: 'ticks' }, h('label', { class: 'tick' }, h('input', {
       type: 'checkbox', id: 'points', data: { key: 'points' }, onchange: async e => {
         if (!(await tell({ do: 'points', on: e.currentTarget.checked }))) render();
       },
-    }), h('b', {}, t('Watch them for channel points when there is nothing to earn')))),
+    }), h('b', {}, t('Watch them in turns for channel points when there is nothing to earn')))),
   ];
 }
 
@@ -1212,7 +1242,7 @@ function pauser() {
   const off = S.paused || S.resting;
   return [
     h('h2', {}, t('Mining')),
-    h('p', { class: 'dim' }, off ? t('Paused, nothing is being watched.') : t('Running. Pause it when you want to watch Twitch yourself.')),
+    h('p', { class: 'dim' }, off ? t('Paused, nothing is being watched.') : here(t('Running. Pause it when you want to watch Twitch yourself.'))),
     h('div', { class: 'acts' }, off ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), () => tell({ do: 'pause' }), 'act low')),
     h('div', { class: 'under' }, schedule()),
   ];
@@ -1334,7 +1364,7 @@ function foot() {
   return [
     S.account && h('button', { type: 'button', class: 'again', title: t('Refresh'), data: { key: 'again' }, onclick: () => tell({ do: 'refresh' }) },
       icon('refresh'), h('b', {}, t('Refresh')), h('small', {}, t('Next {}', timed('in', S.next)))),
-    h('button', { type: 'button', class: 'me', title: t('Accounts'), popovertarget: 'people', data: { key: 'me' } }, face(me()), h('b', {}, name() ?? 'Twitch'),
+    h('button', { type: 'button', class: 'me', title: t('Accounts'), popovertarget: 'people', data: { key: 'me' } }, face(me()), h('b', {}, name() ?? here('Twitch')),
       h('small', { class: state !== 'Connected' && 'off' }, t(state))),
   ];
 }
@@ -1387,7 +1417,7 @@ function render() {
   draw('people', [people, seat, name()], accounts);
   bell();
   if ($('choice').open) draw('choice', [chosen, catalogAt, S.stars, S.never, S.mode], choice);
-  draw('foot', [S.account, name(), me().picture, S.paused, S.resting, S.problem, S.next], foot);
+  draw('foot', [S.account, S.kick, name(), me().picture, S.paused, S.resting, S.problem, S.next], foot);
   const drops = c => c?.drops.map(d => [d.id, d.name, d.image, d.claimed, d.need === 0, d.required, d.skip]);
   if (planned) {
     loadCatalog();
@@ -1395,15 +1425,15 @@ function render() {
     draw('plan', [plans, catalogAt, Boolean(S.account), Boolean(S.current), S.paused, new Date().toDateString()], plan);
   } else if (at === 'mining') {
     const { campaign: id, drop, channel, by_hand } = S.current ?? {};
-    draw('hero', [by_hand, S.account, S.code, S.signed_out, S.paused, S.resting, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
+    draw('hero', [by_hand, S.kick, S.account, S.code, S.signed_out, S.paused, S.resting, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel], channels);
     draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
     $('channels').hidden = !S.account || !canMine() || Boolean(S.idle?.with);
   } else if (at === 'campaigns') {
     loadCatalog();
-    draw('filter', [filter, catalogAt], filters);
-    draw('catalog', [filter, catalogAt, $('search').value, Boolean(S.account), S.stars, S.never, S.mode], catalogRows);
+    draw('filter', [filter, S.kick, catalogAt], filters);
+    draw('catalog', [filter, S.kick, catalogAt, $('search').value, Boolean(S.account), S.stars, S.never, S.mode], catalogRows);
   } else if (at === 'activity') {
     loadCatalog();
     const today = new Date().toDateString();
@@ -1413,7 +1443,7 @@ function render() {
     if (open === 'statistics') {
       loadStats();
       draw('view-statistics', [stats, chart, catalogAt, today], statistics);
-    } else if (open === 'codes') draw('view-codes', [S.codes, today], codes);
+    } else if (open === 'codes') draw('view-codes', [S.codes, S.kick, today], codes);
     else draw('claimed', [S.activity.filter(e => e.kind === 'claimed'), catalogAt, today, turned.claimed], claimed);
     if (open === 'log') draw('events', [S.activity, today, turned.events], events);
   } else {
@@ -1422,14 +1452,14 @@ function render() {
     const open = part(PARTS);
     tabs('tabs', PARTS, open);
     for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
-    if (open === 'accounts') draw('part-accounts', [people, S.account, S.offer, S.games, found], crewPart);
+    if (open === 'accounts') draw('part-accounts', [people, S.kick, S.account, S.offer, S.games, found], crewPart);
     else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey, encrypted, guarded, asking], generalPart);
     else if (open === 'messages') draw('part-messages', [S.notify, S.stars], messagesPart);
     else {
       draw('modes', S.mode, modes);
-      draw('pause', [S.paused, Boolean(S.resting), S.rest], pauser);
-      draw('streamers', S.streamers, streamers);
-      $('points').checked = S.points;
+      draw('pause', [S.kick, S.paused, Boolean(S.resting), S.rest], pauser);
+      draw('streamers', [S.streamers, S.kick], streamers);
+      if (!S.kick) $('points').checked = S.points;
       $('never').hidden = byList();
       if (!byList()) draw('never', S.never, () => wishes('never', t('Never mine these games'), [t('The automatic modes leave them out.'), ' ', more('modes/#fine-tuning')], t('Name of the game'), true));
       $('list').hidden = !byList();

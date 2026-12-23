@@ -66,8 +66,8 @@ pub struct Friend {
 pub struct Show {
     pub game: String,
     pub game_name: String,
-    channel: String,
-    broadcast: String,
+    pub channel: String,
+    pub broadcast: String,
 }
 
 #[derive(Default, Serialize)]
@@ -249,10 +249,6 @@ impl Twitch {
             channel: text(&user["id"]),
             broadcast: text(&user["stream"]["id"]),
         }))
-    }
-
-    pub async fn live_game(&self, login: &str) -> Result<Option<String>> {
-        Ok(self.live(login).await?.map(|show| show.game))
     }
 
     pub async fn signal(&self, login: &str, show: &Show, now: i64) -> Result<()> {

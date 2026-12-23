@@ -24,6 +24,7 @@
 - **Stays small.** Written in Rust from scratch: an image of 7 MB, about 12 MB of memory and almost no CPU. It never downloads video.
 - **Shows the plan.** See what gets mined when, and which drops won't finish in time.
 - **Takes more than drops.** Twitch events and badges, bonus chests with channel points, and all your reward codes in one list.
+- **Kick too.** An account can also be one of Kick, with the same games, modes and messages.
 - **Tells you.** Messages with ntfy, Telegram, Gotify or Discord, and a widget for your dashboard.
 - **Several accounts** at the same time, each with its own games and mode.
 - **Looks good everywhere.** Pure black or white, on the desktop and on the phone, in English, German, French and Spanish.
@@ -76,7 +77,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
 | `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
 
-Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the Documentation button, the icon for the phone and channel points from your favorite streamers come with the release after 0.1.2. `nightly` has them already.
+Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the Documentation button, the icon for the phone, channel points from your favorite streamers, Kick, the summary every Monday and the messages about drops that do not count or won't finish in time come with the release after 0.1.2. `nightly` has them already.
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
@@ -93,7 +94,7 @@ openssl rand -base64 32
 Copy the whole line, also the `=` at the end, and keep it in your password manager.
 
 - It protects a copy or a backup of the data folder alone. It does not protect against somebody who can read the Docker settings of the server, because the key is in there.
-- Without it, a copy of the data folder holds the Twitch login and also opens the page without the password, until you change the password.
+- Without it, a copy of the data folder holds the login of Twitch or Kick and also opens the page without the password, until you change the password.
 - After you turn it on, sign out and in again once and delete older backups, they still hold the old login in readable form. Only the first account keeps its games when it signs out, so save a copy of the others first under Settings, General.
 - The key is never shown and cannot be read back. Keep a copy somewhere else than the data folder. If it is lost, stop Dropster, empty the data folder, start, sign in again and choose your games again.
 - With a missing or wrong key Dropster mines nothing, changes nothing and says so on the page. With the right key everything goes on. The same happens with a damaged file: the page names it, put it back from a backup or delete it.
@@ -114,6 +115,20 @@ Copy the whole line, also the `=` at the end, and keep it in your password manag
 
 Close the original. On the page under Settings, Accounts, choose its `cookies.jar` for the login and its `settings.json` for the games and the mode.
 
+## Kick
+
+Kick has no sign in with a code, so Dropster needs the session token from your browser:
+
+1. Sign in on [kick.com](https://kick.com) in the browser on your computer.
+2. Press F12, open Application (in Firefox it is Storage), then Cookies and `https://kick.com`.
+3. Copy the value of `session_token` and paste it under Settings, Accounts, Kick.
+
+- **This token opens your whole Kick account. Never share it, and set `DATA_KEY` to save it encrypted.** Dropster sends it only to Kick.
+- Signing out in Dropster deletes it there but does not end it, so an old copy still works. Your browser stays signed in to Kick.
+- When Kick ends the login, Dropster says so. Copy the token again, your games stay.
+- Kick does not say which games you have linked. The two automatic modes mine all of them, and when a drop cannot be claimed it waits under Notifications with a link. Leave out what you don't want with Never mine these games.
+- Channel points, events, codes and the search for streamers are only on Twitch. For a favorite streamer, enter the whole name from the address of the channel.
+
 ## Modes
 
 Under Settings, Mining you choose what is mined:
@@ -130,12 +145,12 @@ Linked means the game account is connected to Twitch. Badges and emotes need no 
 - Some badges only count while you wear an earlier one in chat. The page names it. Dropster never changes the badge you wear.
 - Campaigns, Coming soon shows what is announced and when it starts.
 
-The lists come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api). If its service is down for an hour, its copy on GitHub is used.
+The lists for Twitch come from [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api). If its service is down for an hour, its copy on GitHub is used.
 
 ## Fine tuning
 
 - Campaigns, the three dots next to a game: make it a favorite, never mine it, or leave out single campaigns and rewards.
-- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops. Type a part of a name and pick the channel. If you want, Dropster also watches them for channel points when there is nothing to earn.
+- Settings, Mining: a schedule for pauses, games the automatic modes leave out, and favorite streamers that are watched first when they are live with the right drops. Type a part of a name and pick the channel. If you want, Dropster also watches them for channel points when there is nothing to earn, 30 minutes each in turns.
 - Mining, Show the plan: what gets mined when, and which drops won't finish in time.
 - Activity, Statistics: drops, hours and channel points per week. The bonus chests of the watched channel are opened by themselves. Days follow the time zone of the container, set `TZ` if they are off.
 - Activity, Codes: rewards that are codes, with their game and a button that copies the code and opens the website where you redeem it.
@@ -150,7 +165,7 @@ Under Settings, Messages you enter one address:
 - **Telegram**: `https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER`. Write to [@BotFather](https://t.me/BotFather) to make a bot, it gives you the token. Then send your bot a message, open `https://api.telegram.org/botTOKEN/getUpdates` in the browser and take the number after `"chat":{"id":`.
 - **Gotify**: `https://your-server/message?token=TOKEN`. Make an app on the page of your Gotify server, it gives you the token.
 
-Send a test shows whether it works. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login. The address is not part of a backup, and a restore does not change it.
+Send a test shows whether it works. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login, a drop that does not count, a drop that won't finish in time and a summary every Monday from 9 o'clock in the time zone of the container. The address is not part of a backup, and a restore does not change it.
 
 ## Widget
 
@@ -179,7 +194,7 @@ The notifications on the page show when a new version is out, and on `nightly` w
 ## Good to know
 
 - [docs.onyxhq.dev](https://docs.onyxhq.dev/dropster/) explains every part of Dropster in all four languages: the modes, the messages step by step and what to do when nothing is mined. Documentation in the side bar opens it, on a phone it is the book at the top right. Read more next to a setting opens the matching part.
-- Click your name at the bottom of the side bar to add more Twitch accounts, to change between them or to sign out. On a phone this is under Settings, Accounts. Every account mines at the same time, with its own games and mode.
+- Click your name at the bottom of the side bar to add more accounts, to change between them or to sign out. On a phone this is under Settings, Accounts. Every account mines at the same time, with its own games and mode.
 - For an icon on your phone, open the page there and choose Add to Home Screen in the menu of the browser. Chrome calls it Install and create shortcut. On an iPhone it is under Share.
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
 - While you watch Twitch yourself, pause it under Settings, Mining.
@@ -187,7 +202,7 @@ The notifications on the page show when a new version is out, and on `nightly` w
 - Everything is saved in the data folder, sorted like this. Older files are sorted at the first start.
 
   ```
-  config/     the Twitch login, games, settings and password - do not share it, or set DATA_KEY to encrypt it
+  config/     the login, games, settings and password - do not share it, or set DATA_KEY to encrypt it
   logs/       activity and statistics
   cache/      the lists of campaigns, can be deleted any time
   accounts/   one folder for each further account, with the same folders inside
@@ -197,14 +212,20 @@ The notifications on the page show when a new version is out, and on `nightly` w
 - To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release`. `PORT`, `DATA_DIR`, `PASSWORD` and `DATA_KEY` can be set.
 
+## Disclaimer
+
+Dropster is not affiliated with Twitch or Kick. You use it at your own risk and are responsible for following their rules.
+
+It is free and comes as it is, without any warranty. As far as the law allows, we are not liable for anything that comes from using it, for example a blocked account, lost drops, points or data, or damage to your server. Sections 15 to 17 of the [license](LICENSE) have the exact terms.
+
 ## License
 
 Copyright (C) 2026 onyxhq-dev. Dropster is free software under the [GNU Affero General Public License, version 3](LICENSE). You may use, change and share it. If you pass on a changed version or let others use it over a network, it has to stay under the same license, and everybody who uses it must be able to get its source code. It comes without any warranty.
 
 ## Thanks
 
-To [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [twitch-miner](https://github.com/SunkwiBOT/twitch-miner) for showing how Twitch drops work. Their licenses and the one of the font are in [THIRD_PARTY.md](THIRD_PARTY.md).
+To [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [twitch-miner](https://github.com/SunkwiBOT/twitch-miner) for showing how Twitch drops work, and to [kick-miner](https://github.com/SunkwiBOT/kick-miner) for Kick. Their licenses and the one of the font are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-Dropster is not affiliated with Twitch. Use it at your own risk. Games and pictures on the screenshots belong to their owners, the account on them is made up.
+Games and pictures on the screenshots belong to their owners, the account on them is made up.
 
 AI was used in this project.

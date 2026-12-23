@@ -3,15 +3,22 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use futures_util::{SinkExt, StreamExt};
+use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{Message, protocol::Role};
 
 pub const TOKEN: &str = "fake0token0fake0token0fake0tok";
+pub const KICK_TOKEN: &str = "kat_fake0token0fake";
 
 pub struct Live {
     pub login: String,
@@ -21,6 +28,7 @@ pub struct Live {
     pub broken: bool,
     pub refuses: bool,
     pub credits: Option<String>,
+    pub part: u64,
 }
 
 #[derive(Clone)]
@@ -35,6 +43,7 @@ pub struct Campaign {
     pub chained: bool,
     pub made_up: bool,
     pub lie: Option<(String, Vec<String>)>,
+    pub page: &'static str,
     pub allowed: Vec<String>,
     pub drops: Vec<(String, u32)>,
 }
@@ -125,6 +134,15 @@ pub struct World {
     pub log: Vec<(String, bool)>,
     watched: Option<(String, i64)>,
     rest: i64,
+    pub heard: Vec<Value>,
+    pub sockets: usize,
+    pub hangs_up: bool,
+    pub mute: bool,
+    pub walled: bool,
+    pub unseen: bool,
+    pub lag: u32,
+    late: u32,
+    viewer: Option<(usize, String)>,
 }
 
 pub type Shared = Arc<Mutex<World>>;
@@ -159,6 +177,7 @@ impl World {
             broken: false,
             refuses: false,
             credits: None,
+            part: 1,
         });
         self.channels.last_mut().unwrap()
     }
@@ -175,6 +194,7 @@ impl World {
             chained: false,
             made_up: false,
             lie: None,
+            page: "https://example.com/link",
             allowed: Vec::new(),
             drops: drops.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
         });
@@ -258,7 +278,9 @@ impl World {
     fn watch(&mut self, seconds: i64) {
         self.now += seconds;
         let recent = |(_, at): &(String, i64)| self.counts && self.now - at <= 40;
-        let Some((login, _)) = self.watched.clone().filter(recent) else {
+        let watched = self.watched.clone().filter(recent).map(|(login, _)| login);
+        let viewer = self.viewer.clone().filter(|_| self.counts).map(|(_, login)| login);
+        let Some(login) = watched.or(viewer) else {
             return;
         };
         self.rest += seconds;
@@ -619,9 +641,176 @@ impl World {
     }
 }
 
+fn category(game: &str) -> u64 {
+    game.bytes().map(u64::from).sum()
+}
+
+impl World {
+    fn kick_campaign(&self, c: &Campaign) -> Value {
+        let time = |at: i64| jiff::Timestamp::from_second(at).unwrap().to_string();
+        let kind = if c.badges { "badge" } else { "none" };
+        let reward = |(id, required): &(String, u32)| json!({"id": id, "name": format!("Drop {id}"), "image_url": "drops/x.png", "required_units": required, "in_app_reward_type": kind});
+        json!({
+            "id": c.id, "name": format!("Campaign {}", c.id), "status": if c.starts > self.now { "upcoming" } else if self.now < c.ends { "active" } else { "expired" },
+            "starts_at": time(c.starts), "ends_at": time(c.ends), "rule": {"id": 1, "name": "Watch to redeem"},
+            "category": {"id": category(&c.game), "name": c.game, "slug": c.game.to_lowercase(), "image_url": "https://files.kick.com/images/x.jpg"},
+            "channels": c.allowed.iter().map(|slug| json!({"id": category(slug), "slug": slug})).collect::<Vec<_>>(),
+            "connect_url": if c.badges { "" } else { c.page },
+            "rewards": c.drops.iter().map(reward).collect::<Vec<_>>(),
+        })
+    }
+
+    fn kick_claim(&mut self, wish: &Value) -> (u16, Value) {
+        let (campaign, reward) = (wish["campaign_id"].as_str().unwrap(), wish["reward_id"].as_str().unwrap());
+        let of = self.campaigns.iter().find(|c| c.id == campaign).unwrap();
+        let required = of.drops.iter().find(|(id, _)| id == reward).unwrap().1;
+        assert!(self.minutes.get(reward).is_some_and(|m| *m >= required), "claimed too early");
+        if !of.linked && !of.badges {
+            return (400, json!({"data": {"type": "ACCOUNT_NOT_CONNECTED", "connect_url": of.page}}));
+        }
+        if self.refuses_claims {
+            return (400, json!({"data": {"type": "INVALID_CLAIM"}}));
+        }
+        if !self.claimed.insert(reward.to_owned()) {
+            return (400, json!({"data": {"type": "REWARD_ALREADY_CLAIMED"}}));
+        }
+        self.late = self.lag;
+        (200, json!({"data": {"id": "1"}, "message": "Success"}))
+    }
+
+    fn kick(&mut self, parts: &Parts, body: &[u8]) -> (u16, Value) {
+        let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        let path = parts.uri.path();
+        self.log.push((format!("{} {path}", parts.method), parts.headers.contains_key("authorization")));
+        let signed = header("authorization") == format!("Bearer {KICK_TOKEN}") && !self.token_bad;
+        let file = |start: &str| path.strip_prefix(start).map(|rest| rest.trim_end_matches("/livestream").to_owned());
+        let private = ["/drops/progress", "/drops/claim", "/viewer/v1/token"].iter().any(|end| path.ends_with(end));
+        match path {
+            _ if self.down => return (503, Value::Null),
+            _ if self.walled => return (403, json!("<html>Just a moment...</html>")),
+            _ if self.unseen && path.ends_with("/viewer/v1/token") => {
+                return (403, json!({"data": {}, "message": "Forbidden"}));
+            }
+            _ if private && !signed => return (403, json!({"data": {"type": "Forbidden"}})),
+            "/kick.com/api/v1/user" if signed => {
+                return (
+                    200,
+                    json!({"id": 42, "username": "Some_One", "profilepic": "https://files.kick.com/images/user/42/me.webp"}),
+                );
+            }
+            "/kick.com/api/v1/user" => return (200, json!({})),
+            "/web.kick.com/api/v1/drops/campaigns" => {
+                let all: Vec<Value> = self.campaigns.iter().map(|c| self.kick_campaign(c)).collect();
+                return (self.list_status, json!({"data": all, "message": "Success"}));
+            }
+            "/web.kick.com/api/v1/drops/progress" => {
+                let part = |id: &String, required: u32| {
+                    f64::from(self.minutes.get(id).copied().unwrap_or(0)) / f64::from(required)
+                };
+                let reward = |(id, required): &(String, u32)| json!({"id": id, "required_units": required, "progress": part(id, *required), "claimed": self.late == 0 && self.claimed.contains(id)});
+                let mine = self.campaigns.iter().filter(|c| self.touched(c));
+                let mine = mine.map(|c| json!({"id": c.id, "rewards": c.drops.iter().map(reward).collect::<Vec<_>>()}));
+                let mine: Vec<Value> = mine.collect();
+                self.late = self.late.saturating_sub(1);
+                let mine = if mine.is_empty() { json!({}) } else { mine.into() };
+                return (self.inventory_status, json!({"data": mine, "message": "Success"}));
+            }
+            "/web.kick.com/api/v1/drops/claim" => return self.kick_claim(&serde_json::from_slice(body).unwrap()),
+            "/web.kick.com/api/v1/livestreams" => {
+                let asked = |c: &&Live| {
+                    parts.uri.query().unwrap().split('&').any(|p| p == format!("category_id={}", category(&c.game)))
+                };
+                let live = self.channels.iter().filter(|c| c.on).filter(asked);
+                let live =
+                    live.map(|c| json!({"viewer_count": 5, "channel": {"id": category(&c.login), "slug": c.login}}));
+                return (200, json!({"data": {"livestreams": live.collect::<Vec<_>>()}}));
+            }
+            "/websockets.kick.com/viewer/v1/token" => {
+                assert_eq!(header("x-user-id"), "42");
+                assert!(self.channels.iter().any(|c| category(&c.login).to_string() == header("x-chatroom")));
+                return (200, json!({"data": {"token": "VIEWER"}}));
+            }
+            _ => {}
+        }
+        if let Some(slug) = file("/kick.com/api/v2/channels/") {
+            let Some(c) = self.channels.iter().find(|c| c.login == slug) else {
+                return (404, json!({"message": "Channel not found."}));
+            };
+            let live = c.on.then(
+                || json!({"id": c.part, "is_live": true, "categories": [{"id": category(&c.game), "name": c.game}]}),
+            );
+            return (200, json!({"id": category(&slug), "slug": slug, "livestream": live}));
+        }
+        let slug = file("/web.kick.com/api/v1/channels/").unwrap_or_else(|| panic!("unknown address {path}"));
+        let c = self.live(&slug);
+        let live = c.on.then(|| json!({"livestream": {"id": format!("vod-{}", c.part)}}));
+        (200, json!({"data": live.unwrap_or_else(|| json!({}))}))
+    }
+
+    fn hear(&mut self, socket: usize, said: Value) -> Option<&'static str> {
+        self.heard.push(said.clone());
+        let of = &said["data"]["message"];
+        match said["type"].as_str().unwrap_or_default() {
+            "ping" => return Some(r#"{"type":"pong"}"#),
+            "channel_handshake" => return Some(r#"{"type":"channel_handshake"}"#),
+            "user_event" => {
+                let right = |c: &&Live| {
+                    c.on && of["channel_id"] == category(&c.login)
+                        && of["livestream_id"] == c.part
+                        && of["vod_id"] == format!("vod-{}", c.part)
+                };
+                assert_eq!(of["name"], "tracking.user.watch.livestream");
+                self.viewer = self.channels.iter().find(right).map(|c| (socket, c.login.clone()));
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+async fn socket(State(world): State<Shared>, mut request: Request) -> Response {
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    assert_eq!(
+        (request.uri().query(), header("upgrade"), header("origin")),
+        (Some("token=VIEWER"), "websocket", "https://kick.com")
+    );
+    let upgrade = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        let mut socket =
+            WebSocketStream::from_raw_socket(TokioIo::new(upgrade.await.unwrap()), Role::Server, None).await;
+        let number = {
+            let mut world = world.lock().unwrap();
+            world.sockets += 1;
+            world.sockets
+        };
+        let _ = socket.send(Message::text("{}")).await;
+        while let Some(Ok(message)) = socket.next().await {
+            let Message::Text(text) = message else { continue };
+            let (reply, over) = {
+                let mut world = world.lock().unwrap();
+                let reply = world.hear(number, serde_json::from_str(&text).unwrap()).filter(|_| !world.mute);
+                (reply, world.hangs_up)
+            };
+            if over {
+                break;
+            }
+            if let Some(reply) = reply {
+                let _ = socket.send(Message::text(reply)).await;
+            }
+        }
+        world.lock().unwrap().viewer.take_if(|(of, _)| *of == number);
+    });
+    let answer = Response::builder().status(101).header("connection", "upgrade").header("upgrade", "websocket");
+    answer.body(Body::empty()).unwrap()
+}
+
 async fn handle(State(world): State<Shared>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let body = to_bytes(body, 1 << 20).await.unwrap();
+    if parts.uri.path().split('/').nth(1).is_some_and(|host| host.ends_with("kick.com")) {
+        let (status, answer) = world.lock().unwrap().kick(&parts, &body);
+        return (StatusCode::from_u16(status).unwrap(), answer.to_string()).into_response();
+    }
     let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
     let (path, auth) = (parts.uri.path(), header("authorization").is_some());
     let delay = world.lock().unwrap().delay;
@@ -639,7 +828,8 @@ async fn handle(State(world): State<Shared>, request: Request) -> Response {
 pub async fn serve(world: &Shared) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
-    let app = Router::new().fallback(handle).with_state(world.clone());
+    let connect = "/websockets.kick.com/viewer/v1/connect";
+    let app = Router::new().route(connect, get(socket)).fallback(handle).with_state(world.clone());
     tokio::spawn(async move { axum::serve(listener, app).await });
     at
 }

@@ -31,6 +31,7 @@ h3{font-size:17px;font-weight:700;letter-spacing:-.01em}
 .fill{height:4px;border-radius:2px;background:var(--off);overflow:hidden}
 .fill i{display:block;height:100%;width:var(--p,0%);background:var(--ink)}
 input[type=search],input[type=password],input[type=text],input[type=url],input[type=time]{background:var(--field);border:1px solid var(--edge);border-radius:999px;padding:11px 18px;width:100%;max-width:320px}
+[data-key=token]{-webkit-text-security:disc}
 input::placeholder{color:var(--ghost)}
 
 .app{display:grid;grid-template-columns:224px minmax(0,1fr)}

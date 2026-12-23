@@ -68,7 +68,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NEWEST: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/releases/latest";
 const BUILDS: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/actions/workflows/packages.yml/runs?branch=main&status=success&per_page=1";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; \
-     img-src 'self' data: https://static-cdn.jtvnw.net; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+     img-src 'self' data: https://static-cdn.jtvnw.net https://ext.cdn.kick.com https://files.kick.com; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 const FILES: [(&str, &str, &[u8]); 12] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),

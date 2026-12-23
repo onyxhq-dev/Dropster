@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client, Request, RequestBuilder, Upgraded};
 use tokio::time::{Instant, sleep_until};
 
 use crate::error::{Error, Result};
@@ -90,7 +90,15 @@ impl Http {
         })
     }
 
-    async fn fetch(&self, request: RequestBuilder) -> std::result::Result<Answer, Failed> {
+    pub async fn upgrade(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<Upgraded> {
+        let response = self.client.execute(self.aim(make(&self.client))?).await?;
+        match response.status().as_u16() {
+            101 => Ok(response.upgrade().await?),
+            status => Err(Error::Status(status)),
+        }
+    }
+
+    fn aim(&self, request: RequestBuilder) -> reqwest::Result<Request> {
         #[cfg_attr(not(test), expect(unused_mut))]
         let mut request = request.build()?;
         #[cfg(test)]
@@ -100,7 +108,11 @@ impl Http {
             let new = format!("http://{at}/{}{}{query}", url.host_str().unwrap(), url.path());
             *request.url_mut() = new.parse().unwrap();
         }
-        let mut response = self.client.execute(request).await?;
+        Ok(request)
+    }
+
+    async fn fetch(&self, request: RequestBuilder) -> std::result::Result<Answer, Failed> {
+        let mut response = self.client.execute(self.aim(request)?).await?;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if body.len() + chunk.len() > MAX_BODY {

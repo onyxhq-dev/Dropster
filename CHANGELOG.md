@@ -6,7 +6,9 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ### Added
 
-- With nothing to earn, Dropster can watch your favorite streamers and collect channel points. Turn it on under Settings, Mining.
+- Drops on Kick. Sign in with the session token from your browser under Settings, Accounts.
+- With nothing to earn, Dropster can watch your favorite streamers in turns and collect channel points. Turn it on under Settings, Mining.
+- Messages when a drop does not count and when a drop won't finish in time, and a summary every Monday. If you already use messages, tick them under Settings, Messages.
 - Messages to Telegram and Gotify.
 - The notifications show when a new version is out, and on `nightly` when a new build is.
 - A Documentation button in the side bar, and Read more links that open the right part of [docs.onyxhq.dev](https://docs.onyxhq.dev).

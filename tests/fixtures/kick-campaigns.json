@@ -1,0 +1,209 @@
+{
+ "data": [
+  {
+   "category": {
+    "banner_image_url": "https://ext.cdn.kick.com/categories/banners/01a08e35-a3e2-7778-a1c7-43975a283ac8.png",
+    "id": 13,
+    "image_url": "https://files.kick.com/images/subcategories/13/banner/coajjj.jpg",
+    "name": "Rust",
+    "slug": "rust"
+   },
+   "channels": [],
+   "connect_url": "https://kick.facepunch.com",
+   "created_at": "2026-12-15T20:18:35.284247Z",
+   "ends_at": "2027-01-07T19:00:00Z",
+   "id": "01M9XNPQMCG988YK7G7R974AQZ",
+   "name": "Rustmas 2026",
+   "organization": {
+    "id": "01K6WKP5BBMPZJ89G5Y7QK1E9P",
+    "name": "Facepunch Studios"
+   },
+   "rewards": [
+    {
+     "category_id": 13,
+     "id": "01M9XNA4RA0JM1TVHEYSNJB298",
+     "image_url": "drops/reward-image/01m9xna4ra0jm1tvheysnjb298-01m9xna4ra0jm1tvheyvaz9dq3.png",
+     "in_app_reward_type": "none",
+     "name": "Christmas Sleigh Box",
+     "organization_id": "01K6WKP5BBMPZJ89G5Y7QK1E9P",
+     "required_units": 60
+    },
+    {
+     "category_id": 13,
+     "id": "01M9XNAYFVEAHXXAD2QSH40RSD",
+     "image_url": "drops/reward-image/01m9xnayfveahxxad2qsh40rsd-01m9xnayfveahxxad2qtm5r4hq.png",
+     "in_app_reward_type": "none",
+     "name": "Christmas Cookie Knife",
+     "organization_id": "01K6WKP5BBMPZJ89G5Y7QK1E9P",
+     "required_units": 120
+    },
+    {
+     "category_id": 13,
+     "id": "01M9XNBQB02ZQQ8GQJSRMZSB28",
+     "image_url": "drops/reward-image/01m9xnbqb02zqq8gqjsrmzsb28-01m9xnbqb02zqq8gqjssmb80y4.png",
+     "in_app_reward_type": "none",
+     "name": "Gingerbread Furnace",
+     "organization_id": "01K6WKP5BBMPZJ89G5Y7QK1E9P",
+     "required_units": 180
+    }
+   ],
+   "rule": {
+    "id": 1,
+    "name": "Watch to redeem"
+   },
+   "starts_at": "2026-12-17T19:00:00Z",
+   "status": "active",
+   "updated_at": "2026-12-15T20:32:07.394746Z",
+   "url": "https://kick.facepunch.com/connect"
+  },
+  {
+   "category": {
+    "banner_image_url": "https://ext.cdn.kick.com/categories/banners/01a22ec6-9633-77cb-8f53-932e9a4bfb73.png",
+    "id": 13155,
+    "image_url": "https://files.kick.com/images/subcategories/13155/banner/52ddce2b-7aee-4097-9cf4-7e8de52fa6b7",
+    "name": "Grand Theft Auto VI (GTA)",
+    "slug": "grand-theft-auto-vi"
+   },
+   "channels": [],
+   "connect_url": "",
+   "created_at": "2026-11-17T22:22:26.317468Z",
+   "ends_at": "2027-01-01T00:00:00Z",
+   "id": "01M7NSNCG7V3T2W54EHBWD1J3W",
+   "name": "Sunset Drop",
+   "organization": {
+    "id": "01KMEZECC7J84MM299GH89Y8W4",
+    "name": "KICK"
+   },
+   "rewards": [
+    {
+     "category_id": 13155,
+     "id": "01M7NS7WFPJJ7FSSE92S00DCGF",
+     "image_url": "drops/reward-image/01m7ns7wfpjj7fsse92s00dcgf-01m7ns7wg08mcw6tprgcbxff6e.png",
+     "in_app_reward_type": "badge",
+     "name": "SunsetK",
+     "organization_id": "01KMEZECC7J84MM299GH89Y8W4",
+     "required_units": 15000
+    }
+   ],
+   "rule": {
+    "id": 1,
+    "name": "Watch to redeem"
+   },
+   "starts_at": "2026-11-18T11:00:00Z",
+   "status": "active",
+   "updated_at": "2026-11-18T00:04:23.757438Z",
+   "url": "https://kick.com/category/grand-theft-auto-vi/drops"
+  },
+  {
+   "category": {
+    "banner_image_url": "https://ext.cdn.kick.com/categories/banners/01a22ec6-9633-77cb-8f53-a7e7c54cdc10.png",
+    "id": 64,
+    "image_url": "https://files.kick.com/images/subcategories/64/banner/cocqbp.jpg",
+    "name": "VALORANT",
+    "slug": "valorant"
+   },
+   "channels": [
+    {
+     "id": 1,
+     "slug": "valorant",
+     "user": {
+      "id": 11,
+      "username": "valorant"
+     }
+    },
+    {
+     "id": 2,
+     "slug": "some-channel_2",
+     "user": {
+      "id": 12,
+      "username": "some-channel_2"
+     }
+    }
+   ],
+   "connect_url": "https://account.riotgames.com/#connected-accounts",
+   "created_at": "2026-09-08T21:29:01.5904Z",
+   "ends_at": "2026-10-06T11:00:00Z",
+   "id": "01M21ES8WDJJ586X9V3V7JCDZC",
+   "name": "VCT 26 Champs Shanghai - \"Prepared\"",
+   "organization": {
+    "id": "01KVA56XW7QPQWV3092RVRQ35Z",
+    "name": "Riot Games"
+   },
+   "rewards": [
+    {
+     "category_id": 64,
+     "id": "01M21E3E8FN4ZGQRG97XF8BABG",
+     "image_url": "drops/reward-image/01m21e3e8fn4zgqrg97xf8babg-01m380q0t6f4870gawb9hf04et.png",
+     "in_app_reward_type": "none",
+     "name": "\"Prepared\" Title",
+     "organization_id": "01KVA56XW7QPQWV3092RVRQ35Z",
+     "required_units": 30
+    }
+   ],
+   "rule": {
+    "id": 1,
+    "name": "Watch to redeem"
+   },
+   "starts_at": "2026-09-24T09:00:00Z",
+   "status": "expired",
+   "updated_at": "2026-10-05T21:36:14.354609Z",
+   "url": "https://valorantesports.com/en-US/valorantesports/news/champions-shanghai-everything-you-need-to-know"
+  },
+  {
+   "category": {
+    "banner_image_url": "https://ext.cdn.kick.com/categories/banners/01a22ec6-9633-77cb-8f53-a7e7c54cdc10.png",
+    "id": 64,
+    "image_url": "https://files.kick.com/images/subcategories/64/banner/cocqbp.jpg",
+    "name": "VALORANT",
+    "slug": "valorant"
+   },
+   "channels": [
+    {
+     "id": 1,
+     "slug": "valorant",
+     "user": {
+      "id": 11,
+      "username": "valorant"
+     }
+    },
+    {
+     "id": 2,
+     "slug": "some-channel_2",
+     "user": {
+      "id": 12,
+      "username": "some-channel_2"
+     }
+    }
+   ],
+   "connect_url": "https://account.riotgames.com/#connected-accounts",
+   "created_at": "2026-09-08T21:29:01.5904Z",
+   "ends_at": "2027-01-12T09:00:00Z",
+   "id": "01M9ZZZZZZZZZZZZZZZZZZZZZZ",
+   "name": "Coming soon",
+   "organization": {
+    "id": "01KVA56XW7QPQWV3092RVRQ35Z",
+    "name": "Riot Games"
+   },
+   "rewards": [
+    {
+     "category_id": 64,
+     "id": "01M21E3E8FN4ZGQRG97XF8BABG",
+     "image_url": "drops/reward-image/01m21e3e8fn4zgqrg97xf8babg-01m380q0t6f4870gawb9hf04et.png",
+     "in_app_reward_type": "none",
+     "name": "\"Prepared\" Title",
+     "organization_id": "01KVA56XW7QPQWV3092RVRQ35Z",
+     "required_units": 30
+    }
+   ],
+   "rule": {
+    "id": 1,
+    "name": "Watch to redeem"
+   },
+   "starts_at": "2027-01-05T09:00:00Z",
+   "status": "upcoming",
+   "updated_at": "2026-10-05T21:36:14.354609Z",
+   "url": "https://valorantesports.com/en-US/valorantesports/news/champions-shanghai-everything-you-need-to-know"
+  }
+ ],
+ "message": "Success"
+}

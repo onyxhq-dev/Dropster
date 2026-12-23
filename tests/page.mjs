@@ -13,7 +13,7 @@ function page(lang) {
   const list = JSON.parse(readFileSync(new URL(`../web/lang/${lang}.json`, import.meta.url), 'utf8'));
   const made = [];
   const h = (tag, props, text) => (made.push({ ...props, text }), made.at(-1));
-  const parts = ['function fill', 'const t = ', 'function gaps', 'function said', 'const link = ', 'function linkTo'].map(piece);
+  const parts = ['function fill', 'const t = ', 'function gaps', 'const KICK = ', 'function said', 'const link = ', 'function linkTo'].map(piece);
   const at = lines.findIndex(line => line.startsWith('  rules = '));
   const rule = lines.slice(at, lines.findIndex((line, i) => i >= at && line.endsWith(';')) + 1).join('\n');
   const mode = lines.find(line => line.includes('mine.mode = '));
@@ -34,6 +34,9 @@ assert.equal(de.said('a.json in the data folder cannot be moved to b.json: no ro
 assert.equal(de.said('demo went offline'), 'demo ist offline gegangen');
 assert.equal(de.said(' went offline'), ' went offline');
 assert.equal(de.said('Paused'), 'Pausiert');
+assert.equal(de.said('Kick did not count Rust (Hat), trying again in 2 hours'), 'Kick hat Rust (Hat) nicht gez\u00e4hlt, neuer Versuch in 2 Stunden');
+assert.equal(de.said('Signed in to Kick'), 'Bei Kick angemeldet');
+assert.equal(de.said('Kick something new'), 'Kick something new');
 assert.equal(de.said('Some other text'), 'Some other text');
 assert.equal(de.said(undefined), undefined);
 for (const lang of ['de', 'es', 'fr']) {
@@ -87,4 +90,11 @@ assert.equal(de.mode({ priority: [] }), 'priority_list');
 for (const bad of ['length', 'constructor', 'map', '1', 3, -1, 1.5, [1], true, { data: 'length' }, { data: null }]) {
   assert.equal(de.mode({ priority: [], priority_mode: bad }), undefined, JSON.stringify(bad));
 }
+const linkOf = kick => new Function('S', `${piece('const linkOf')}\nreturn linkOf;`)({ kick });
+const camp = (linked, ...claimed) => ({ linked, drops: claimed.map(claimed => ({ claimed })) });
+assert.equal(linkOf(true)(camp(null, false, false)), 'unknown');
+assert.equal(linkOf(true)(camp(null, true, false)), 'linked');
+assert.equal(linkOf(true)(camp(false, true, false)), 'not');
+assert.equal(linkOf(false)(camp(null, true, false)), 'unknown');
+assert(!code.split('\n').some(line => line.includes("data: { key: 'token' }") && line.includes('password')), 'browsers save the Kick login as a password');
 console.log('page ok');

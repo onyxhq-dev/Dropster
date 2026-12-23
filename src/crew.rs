@@ -21,6 +21,7 @@ const MOST: usize = 10;
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Person {
     pub login: Option<String>,
+    pub kick: bool,
     #[serde(skip)]
     pub user_id: Option<String>,
     pub picture: Option<String>,
