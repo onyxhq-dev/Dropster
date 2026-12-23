@@ -47,12 +47,14 @@ for (const lang of ['de', 'es', 'fr']) {
   }
 }
 
-const { DOCS, slug } = new Function(`${piece('const DOCS')}\n${piece('const slug')}\nreturn { DOCS, slug };`)();
-const places = new Set(DOCS.flatMap(([id, , entries]) => [id, ...entries.map(([title]) => `${id}#${slug(title)}`)]));
+const manual = lang => new Function('lang', `${piece('const manual')}\nreturn manual;`)(lang);
+assert.equal(manual('en')('modes/'), 'https://docs.onyxhq.dev/dropster/modes/');
+assert.equal(manual('de')('messages/#favorite-games'), 'https://docs.onyxhq.dev/de/dropster/messages/#favorite-games');
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
-const links = [...code.matchAll(/more\('([^']+)'/g), ...html.matchAll(/href="\/docs\/([^"]+)"/g)].map(([, to]) => to);
+const links = [...code.matchAll(/more\('([^']+)'/g), ...html.matchAll(/data-docs="([^"]+)"/g)].map(([, to]) => to);
 assert(links.length > 14, `${links.length} links`);
-for (const to of links) assert(places.has(to), `the documentation has no ${to}`);
+for (const to of links) assert.match(to, /^[a-z]+\/(#[a-z0-9-]+)?$/);
+assert(!/["'`]\/docs/.test(code + html), 'a link to the old page inside Dropster');
 
 const long = 'Claimed ' + 'x'.repeat(1000) + ' (Rust)';
 assert.equal(de.said(long), long);

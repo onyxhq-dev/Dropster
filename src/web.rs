@@ -83,17 +83,8 @@ const FILES: [(&str, &str, &[u8]); 12] = [
     ("/lang/fr.json", "application/json", include_bytes!("../web/lang/fr.json")),
 ];
 
-const PAGES: [&str; 9] = [
-    "/mining",
-    "/mining/{part}",
-    "/campaigns",
-    "/activity",
-    "/activity/{part}",
-    "/settings",
-    "/settings/{part}",
-    "/docs",
-    "/docs/{part}",
-];
+const PAGES: [&str; 7] =
+    ["/mining", "/mining/{part}", "/campaigns", "/activity", "/activity/{part}", "/settings", "/settings/{part}"];
 
 pub struct Web {
     pub password: Option<String>,
@@ -977,7 +968,7 @@ mod tests {
                 texts.extend(quoted(first_part(&script[i + 2..])));
             }
         }
-        for name in ["MODES", "PARTS", "VIEWS", "ABOUT", "CHARTS", "FILTERS", "DOCS"] {
+        for name in ["MODES", "PARTS", "VIEWS", "ABOUT", "CHARTS", "FILTERS"] {
             let start = script.find(&format!("const {name} = [")).unwrap();
             let end = start + script[start..].find("];").unwrap();
             texts.extend(quoted(&script[start..end]).into_iter().filter(|t| t.starts_with(char::is_uppercase)));
@@ -1053,8 +1044,6 @@ mod tests {
             "/activity/codes",
             "/settings",
             "/settings/accounts",
-            "/docs",
-            "/docs/messages",
         ] {
             let answer = page.client.get(format!("{}{path}", page.at)).send().await.unwrap();
             assert_eq!(answer.status(), 200, "{path}");

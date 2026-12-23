@@ -40,14 +40,14 @@
       <a href="/campaigns" title="Campaigns"><svg><use href="#i-campaigns"/></svg><span>Campaigns</span></a>
       <a href="/activity" title="Activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
       <a href="/settings" title="Settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
-      <a id="docs" href="/docs" title="Documentation"><svg><use href="#i-docs"/></svg><span>Documentation</span></a>
+      <a id="docs" data-docs="" target="_blank" rel="noreferrer" title="Documentation"><svg><use href="#i-docs"/></svg><span>Documentation</span></a>
       <button id="bell" type="button" title="Notifications" popovertarget="notices"><svg><use href="#i-bell"/></svg><span>Notifications</span><b id="count" class="num" hidden></b></button>
     </nav>
     <div class="foot" id="foot"></div>
   </aside>
   <main>
     <p id="offline" class="strip" role="alert" hidden>No connection to Dropster. Trying again.</p>
-    <a id="ask" class="ask-docs" href="/docs" title="Documentation" aria-label="Documentation"><svg><use href="#i-docs"/></svg></a>
+    <a class="ask-docs" data-docs="" target="_blank" rel="noreferrer" title="Documentation" aria-label="Documentation"><svg><use href="#i-docs"/></svg></a>
     <section id="page-mining" class="mining">
       <div id="hero" class="hero"></div>
       <div id="channels" class="side"></div>
@@ -56,7 +56,7 @@
     </section>
     <section id="page-plan" hidden>
       <h1 tabindex="-1">Plan</h1>
-      <p class="dim"><span>This is how it goes if nothing changes.</span> <a class="more" href="/docs/mining#show-the-plan">Read more</a></p>
+      <p class="dim"><span>This is how it goes if nothing changes.</span> <a class="more" data-docs="mining/#show-the-plan" target="_blank" rel="noreferrer">Read more</a></p>
       <div id="plan" class="both plan"></div>
     </section>
     <section id="page-campaigns" hidden>
@@ -80,7 +80,7 @@
       <div id="part-mining" class="part">
         <div class="block">
           <h2 id="modes-title">Modes</h2>
-          <p class="dim"><span>The mode decides which campaign goes first.</span> <a class="more" href="/docs/modes">Read more</a></p>
+          <p class="dim"><span>The mode decides which campaign goes first.</span> <a class="more" data-docs="modes/" target="_blank" rel="noreferrer">Read more</a></p>
           <div id="modes" class="modes" role="radiogroup" aria-labelledby="modes-title"></div>
         </div>
         <div id="pause" class="block"></div>
@@ -98,11 +98,6 @@
       <div id="part-messages" class="part" hidden></div>
       <div id="part-accounts" class="part" hidden></div>
       <div id="part-general" class="part" hidden></div>
-    </section>
-    <section id="page-docs" class="docs" hidden>
-      <h1 tabindex="-1">Documentation</h1>
-      <div id="topics" class="filter tabs" role="group" aria-label="Topics"></div>
-      <div id="topic"></div>
     </section>
   </main>
 </div>
