@@ -47,6 +47,15 @@ jobs:
           found=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/$image/manifests/$VERSION")
           [ "$found" != 200 ] || fail "A package $VERSION is already published. Run the failed jobs of that release again, or take the next number"
           [ "$found" = 404 ] || fail "The registry does not say if a package $VERSION is there, it answered $found"
+          awk -v title="## $VERSION" -v last="## $last" '
+            $0 == last { on = 0 }
+            on && /^## / { getline; next }
+            on && /^- / { found = 1 }
+            { print }
+            $0 == "## Unreleased" { on = 1; print "\n" title }
+            END { exit !found || on }
+          ' CHANGELOG.md > notes.md || fail "CHANGELOG.md needs notes under Unreleased and a section $last"
+          mv notes.md CHANGELOG.md
           sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
           sed -i "/^name = \"dropster\"$/{n;s/.*/version = \"$VERSION\"/}" Cargo.lock
           cargo metadata --locked --format-version 1 > /dev/null
@@ -95,7 +104,9 @@ jobs:
           last=$(git describe --tags --abbrev=0)
           image=ghcr.io/${GITHUB_REPOSITORY,,}
           {
-            git log --no-merges --format='- %s' "$last..$COMMIT" -- src web Cargo.lock Dockerfile unraid | grep -vxF -e "- Version $VERSION" || true
+            echo "$(awk -v title="## $VERSION" '/^## /{on=$0==title;next} on' CHANGELOG.md)"
+            echo
+            echo "Every single change is in the [list of commits]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$last...v$VERSION)."
             echo
             echo "\`$image:$VERSION\` is \`$DIGEST\`${HUB:+, \`$NAME/dropster:$VERSION\` on Docker Hub is \`$HUB\`}. Check it with \`gh attestation verify oci://$image:$VERSION --repo $GITHUB_REPOSITORY\`."
             echo
