@@ -13,6 +13,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 - The notifications show when a new version is out, and on `nightly` when a new build is.
 - A Documentation button in the side bar, and Read more links that open the right part of [docs.onyxhq.dev](https://docs.onyxhq.dev).
 - Packages for 64 bit ARM, like a Raspberry Pi.
+- Unraid asks at the install whether you want the last release or `nightly`, and Read Me First in the Support menu opens the documentation.
 - A label on the logo shows when you use `nightly`.
 
 ### Changed

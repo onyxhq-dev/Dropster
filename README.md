@@ -45,7 +45,7 @@
 
 ## Install on Unraid
 
-Open the Apps page, search for `dropster`, click Install and then Apply. On the Docker page, click the icon and choose WebUI.
+Open the Apps page, search for `dropster` and click Install. Pick Default for the last release, or `nightly` for the newest state, which can have bugs. Then click Apply. On the Docker page, click the icon and choose WebUI.
 
 The Apps page comes from the Community Applications plugin.
 

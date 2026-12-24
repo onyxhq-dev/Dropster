@@ -2,12 +2,17 @@
 <Container version="2">
   <Name>dropster</Name>
   <Repository>ghcr.io/onyxhq-dev/dropster:latest</Repository>
+  <DefaultTagDescription>The last release. Take this one.</DefaultTagDescription>
+  <Branch>
+    <Tag>nightly</Tag>
+    <TagDescription>The newest state, built after every change. Can have bugs.</TagDescription>
+  </Branch>
   <Registry>https://github.com/onyxhq-dev/Dropster/pkgs/container/dropster</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Support>https://github.com/onyxhq-dev/Dropster/issues</Support>
   <Project>https://github.com/onyxhq-dev/Dropster</Project>
-  <ReadMe>https://github.com/onyxhq-dev/Dropster#readme</ReadMe>
+  <ReadMe>https://docs.onyxhq.dev/dropster/</ReadMe>
   <License>AGPL-3.0-only</License>
   <Overview>Watches Twitch streams for you and collects the drops. Sign in with a code, link your games on Twitch, done: it finds a live channel, earns the drop, claims it and takes the next one. The campaign that ends first goes first, or you pick the games yourself. It also takes Twitch events, badges and bonus chests with channel points, works with several accounts and sends messages to your phone or Discord. One small program with its own web page, no browser, no video.</Overview>
   <Category>Tools:Utilities</Category>
