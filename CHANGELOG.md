@@ -4,6 +4,8 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+## 0.1.3
+
 ### Added
 
 - Drops on Kick. This part is new and was only tested without a real account, so please open an issue if something does not work. Sign in with the session token from your browser under Settings, Accounts.
