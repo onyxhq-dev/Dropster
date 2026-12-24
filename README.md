@@ -75,13 +75,11 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 |---|---|
 | `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
-| `ghcr.io/onyxhq-dev/dropster:0.1.1` | One release that never changes. |
-
-Telegram, Gotify, the names of FRITZ!Box and Tailscale without a password, the note about new versions, the Documentation button, the icon for the phone, channel points from your favorite streamers, Kick, the summary every Monday and the messages about drops that do not count or won't finish in time come with the release after 0.1.2. `nightly` has them already.
+| `ghcr.io/onyxhq-dev/dropster:0.1.3` | One release that never changes. |
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
-They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines, and after 0.1.2 also for 64 bit ARM, like a Raspberry Pi. New packages carry a proof of that, check one with `gh attestation verify oci://ghcr.io/onyxhq-dev/dropster:nightly --repo onyxhq-dev/Dropster`.
+They are built by GitHub from this repository, after all tests have passed, for 64 bit Intel and AMD machines and for 64 bit ARM, like a Raspberry Pi. New packages carry a proof of that, check one with `gh attestation verify oci://ghcr.io/onyxhq-dev/dropster:nightly --repo onyxhq-dev/Dropster`.
 
 ## Encrypt the data
 
@@ -208,6 +206,7 @@ The notifications on the page show when a new version is out, and on `nightly` w
   accounts/   one folder for each further account, with the same folders inside
   ```
 
+- Before going back to 0.1.2, untick Drop does not count, Drop won't finish in time and Summary every Monday under Settings, Messages, in every account. 0.1.2 does not know them and starts with empty settings otherwise. The old ones are then in `config/settings.json.broken`. To get them back, stop Dropster, rename that file to `settings.json` and start 0.1.3 or newer.
 - Going back to 0.1.1 or older starts empty, because it does not know the folders. To go back, stop Dropster and move the files out of `config` and `logs` one folder up, also inside every folder in `accounts`. 0.1.1 also needs `PASSWORD`. Files that an older version wrote after the sorting are not used. The log names them, delete them when everything runs.
 - To build the image yourself: `docker build -t dropster .` in this folder.
 - Without Docker: `cargo run --release`. `PORT`, `DATA_DIR`, `PASSWORD` and `DATA_KEY` can be set.

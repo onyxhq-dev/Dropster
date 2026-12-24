@@ -6,7 +6,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ### Added
 
-- Drops on Kick. Sign in with the session token from your browser under Settings, Accounts.
+- Drops on Kick. This part is new and was only tested without a real account, so please open an issue if something does not work. Sign in with the session token from your browser under Settings, Accounts.
 - With nothing to earn, Dropster can watch your favorite streamers in turns and collect channel points. Turn it on under Settings, Mining.
 - Messages when a drop does not count and when a drop won't finish in time, and a summary every Monday. If you already use messages, tick them under Settings, Messages.
 - Messages to Telegram and Gotify.
@@ -20,6 +20,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 - Without a password Dropster also opens with the names of FRITZ!Box and Tailscale.
 - A sharper icon for the home screen of a phone, with a background of its own.
+- Before going back to 0.1.2, untick the three new messages under Settings, Messages. Otherwise 0.1.2 starts with empty settings.
 
 ### Fixed
 
