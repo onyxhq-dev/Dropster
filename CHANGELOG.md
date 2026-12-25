@@ -9,6 +9,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 - New campaigns show up again. The campaign list service changed its list on December 30, and Dropster could not read it any more and said that the service does not answer.
 - Messages that wait for their service are sent after a restart too.
 - A message that the service refuses no longer takes the other waiting ones with it.
+- The statistics no longer lose the last minutes when Dropster stops or is updated.
 
 ## 0.1.3
 
