@@ -24,6 +24,7 @@ let S = null;
 let build = null;
 let skew = 0;
 let lostAt = null;
+let heard = 0;
 let filter = 'linked';
 let found = {};
 let served = [];
@@ -1557,10 +1558,19 @@ function lookUp() {
 }
 setInterval(lookUp, 3600 * 1000);
 
+const hear = () => (heard = Date.now());
+function listen(longest) {
+  if (!source || Date.now() - heard < longest) return;
+  source.close();
+  source = null;
+  clearTimeout(retry);
+  start();
+}
+
 async function start() {
   let hello;
   try {
-    hello = await (await fetch('/api/hello')).json();
+    hello = await (await fetch('/api/hello', { signal: AbortSignal.timeout(10000) })).json();
     if (!words) await speak(lang).catch(() => speak('en'));
   } catch {
     connected(false);
@@ -1578,11 +1588,15 @@ async function start() {
   lookUp();
   source?.close();
   source = new EventSource(`/api/state/${seat}`);
+  hear();
+  source.addEventListener('beat', hear);
   source.addEventListener('people', e => {
+    hear();
     people = JSON.parse(e.data).map(({ id, person }) => ({ id, ...person }));
     render();
   });
   source.onmessage = e => {
+    hear();
     S = JSON.parse(e.data);
     if (S.seat !== seat) keep(S.seat);
     served = S.games;
@@ -1599,6 +1613,7 @@ async function start() {
   };
 }
 
+document.addEventListener('visibilitychange', () => !document.hidden && listen(20000));
 addEventListener('popstate', () => {
   if ($('choice').open) $('choice').close();
   render();
@@ -1644,6 +1659,7 @@ $('search').addEventListener('input', render);
 $('wanted').addEventListener('input', render);
 (function beat() {
   tick();
+  listen(40000);
   setTimeout(beat, 1020 - ((now() * 1000) % 1000));
 })();
 start();

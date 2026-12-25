@@ -64,6 +64,7 @@ const LONGEST: usize = 1000;
 const FAR: &str = "Without a password this address does not open, because strangers or other websites could use it";
 const ENDS: [&str; 9] =
     [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".fritz.box", ".ts.net"];
+const BEAT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 15 });
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NEWEST: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/releases/latest";
 const BUILDS: &str = "https://api.github.com/repos/onyxhq-dev/Dropster/actions/workflows/packages.yml/runs?branch=main&status=success&per_page=1";
@@ -450,7 +451,7 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
         ended,
         newest: Default::default(),
         web,
-        build,
+        build: build.clone(),
     });
     let inside = Router::new()
         .route("/api/state/{seat}", get(state))
@@ -472,7 +473,15 @@ pub fn router(web: Web) -> Result<(IntoMakeServiceWithConnectInfo<Router, Socket
     let (_, kind, body) = FILES[0];
     for (path, kind, body) in FILES.into_iter().chain(PAGES.map(|path| (path, kind, body))) {
         let keep = if kind == "font/woff2" { "max-age=31536000, immutable" } else { "no-cache" };
-        let answer = move || async move { ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep)], body) };
+        let build = build.clone();
+        let answer = move |headers: HeaderMap| async move {
+            let known = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+            let tag = [(header::ETAG, format!("\"{build}\"")), (header::CACHE_CONTROL, keep.to_owned())];
+            if known.is_some_and(|known| known.contains(&build)) {
+                return (StatusCode::NOT_MODIFIED, tag).into_response();
+            }
+            (tag, [(header::CONTENT_TYPE, kind)], body).into_response()
+        };
         router = router.route(path, get(answer));
     }
     let router = router.layer(from_fn(guard)).with_state(app);
@@ -807,7 +816,8 @@ async fn state(State(app): Shared, Part(seat): Part<u32>, headers: HeaderMap) ->
             return Some((Ok::<_, Infallible>(event), (page, people, ended, who)));
         }
     });
-    ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())).into_response()
+    let beat = KeepAlive::new().interval(BEAT).event(Event::default().event("beat").data("1"));
+    ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(beat)).into_response()
 }
 
 async fn health(State(app): Shared) -> StatusCode {
@@ -1101,6 +1111,30 @@ mod tests {
             let answer = page.client.get(format!("{}/lang/{name}.json", page.at)).send().await.unwrap();
             assert_eq!(answer.status(), 200, "{name}");
             assert_eq!(serde_json::from_slice::<Value>(&answer.bytes().await.unwrap()).unwrap(), language(name));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_the_browser_has_is_not_sent_again() {
+        let page = page(&temp_dir(), None).await;
+        for path in ["/", "/app.js", "/style.css", "/lang/de.json", "/settings/general"] {
+            let ask = |known: &str| page.client.get(format!("{}{path}", page.at)).header("if-none-match", known).send();
+            let first = ask("\"old\"").await.unwrap();
+            assert_eq!(first.status(), 200, "{path}");
+            assert_eq!(first.headers()["cache-control"], "no-cache", "{path}");
+            let tag = first.headers()["etag"].to_str().unwrap().to_owned();
+            assert!(!first.bytes().await.unwrap().is_empty());
+            for known in [tag.clone(), format!("W/{tag}")] {
+                let again = ask(&known).await.unwrap();
+                assert_eq!(
+                    (again.status(), again.headers()["etag"] == tag),
+                    (StatusCode::NOT_MODIFIED, true),
+                    "{path}"
+                );
+                assert!(
+                    again.headers().contains_key("content-security-policy") && again.bytes().await.unwrap().is_empty()
+                );
+            }
         }
     }
 
@@ -1924,6 +1958,8 @@ mod tests {
             let chunk = stream.chunk().await.unwrap().unwrap();
             assert_eq!(std::str::from_utf8(&chunk).unwrap(), format!("data: {text}\n\n"));
         }
+        let beat = timeout(BEAT * 10, stream.chunk()).await.unwrap().unwrap().unwrap();
+        assert_eq!(std::str::from_utf8(&beat).unwrap(), "event: beat\ndata: 1\n\n");
         assert_eq!(p.state.receiver_count(), 1);
     }
 

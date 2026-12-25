@@ -7,11 +7,13 @@ What is new in every release of Dropster. `nightly` already has everything under
 ### Changed
 
 - On a phone the options of a campaign are next to its name, so more campaigns fit on the screen.
+- The browser keeps the files of the page and only loads them again after an update.
 - An open page needs less of the processor, the drop in the browser tab moves in fewer steps.
 
 ### Fixed
 
 - New campaigns show up again. The campaign list service changed its list on December 30, and Dropster could not read it any more and said that the service does not answer.
+- The page notices within a minute when the connection to Dropster is dead, for example after the phone was asleep. Before, the countdown just went on.
 - When Twitch does not answer, the Mining page says so. Before, it said that nobody streams the game.
 - Messages that wait for their service are sent after a restart too.
 - A message that the service refuses no longer takes the other waiting ones with it.
