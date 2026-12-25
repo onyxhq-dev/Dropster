@@ -1507,9 +1507,9 @@ function tabIcon() {
 }
 setInterval(() => {
   if (document.hidden || !water || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  wave = (wave + 1) % 32;
+  wave = (wave + 4) % 32;
   tabIcon();
-}, 50);
+}, 200);
 
 function gate({ closed, refused }) {
   $('app').hidden = true;

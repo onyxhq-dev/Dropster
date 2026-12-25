@@ -419,9 +419,6 @@ h1:focus{outline:0}
 @media (min-width:701px) and (max-height:480px){.notices{bottom:20px;max-height:calc(100dvh - 40px)}}
 @media (pointer:coarse){html:has(#notices:popover-open,dialog[open]){overflow:hidden}}
 @media (max-width:480px){
-  .catalog .cover{grid-row:1/4}
-  .catalog h3{grid-column:2/-1}
-  .catalog .tools{grid-column:2/-1;justify-self:start}
   .notices .small.out{display:block;margin:12px -56px 0 -72px;text-align:center}
 }
 @media (prefers-reduced-motion:no-preference){

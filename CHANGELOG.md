@@ -4,6 +4,11 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Changed
+
+- On a phone the options of a campaign are next to its name, so more campaigns fit on the screen.
+- An open page needs less of the processor, the drop in the browser tab moves in fewer steps.
+
 ### Fixed
 
 - New campaigns show up again. The campaign list service changed its list on December 30, and Dropster could not read it any more and said that the service does not answer.
