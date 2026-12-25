@@ -1,2 +1,13 @@
 reviews:
   high_level_summary: false
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        The code has no comments on purpose, do not ask for comments or docstrings.
+        Code and texts use a plain hyphen, never an em dash or an en dash.
+    - path: "web/**"
+      instructions: >-
+        Every new text on the page needs a translation in web/lang/de.json, web/lang/es.json and web/lang/fr.json.
+    - path: "{src,web}/**"
+      instructions: >-
+        Every change that users notice needs a line under Unreleased in CHANGELOG.md.
