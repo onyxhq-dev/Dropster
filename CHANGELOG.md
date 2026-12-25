@@ -8,6 +8,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 - Messages that wait for their service are sent after a restart too.
 - A message that the service refuses no longer takes the other waiting ones with it.
+- The statistics no longer lose the last minutes when Dropster stops or is updated.
 
 ## 0.1.3
 
