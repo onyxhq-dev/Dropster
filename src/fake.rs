@@ -87,6 +87,7 @@ pub struct World {
     pub events: Vec<Event>,
     pub mail: Vec<String>,
     pub mail_status: u16,
+    pub mail_refuses: &'static str,
     pub chest: &'static str,
     pub opened: Vec<String>,
     pub signals: Vec<Value>,
@@ -565,10 +566,12 @@ impl World {
                 (204, String::new())
             }
             host @ ("discord.com" | "ntfy.sh") => {
-                if self.mail_status < 300 {
-                    self.mail.push(format!("{host} {}", String::from_utf8_lossy(body)));
+                let text = String::from_utf8_lossy(body);
+                let status = if text.contains(self.mail_refuses) { self.mail_status } else { 204 };
+                if status < 300 {
+                    self.mail.push(format!("{host} {text}"));
                 }
-                (self.mail_status, String::new())
+                (status, String::new())
             }
             "raw.githubusercontent.com"
                 if path != format!("/raw.githubusercontent.com/SunkwiBOT/twitch-drops-api/main/{file}") =>

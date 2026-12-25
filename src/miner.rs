@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -43,7 +43,6 @@ const LONGEST_PAUSE: i64 = 5 * 60;
 const SHOW_AFTER: i64 = 60;
 const MOST_GAMES: usize = 200;
 const MOST_STREAMERS: usize = 50;
-const MOST_MAIL: usize = 50;
 const MOST_NAMED: usize = 5;
 const MOST_STEPS: usize = 1000;
 const PLAN_WORK: usize = 1_000_000;
@@ -52,8 +51,8 @@ const LONG_ID: usize = 64;
 const MOST_SHOWN: usize = 1500;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
-const PRIVATE: [&str; 10] =
-    ["login", "kick", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters"];
+const PRIVATE: [&str; 11] =
+    ["login", "kick", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters", "mail"];
 const MOST_ASKED: usize = 10;
 const MOST_SPOTS: usize = 20;
 const MOST_QUESTIONS: usize = 400;
@@ -245,7 +244,6 @@ pub struct Miner {
     silent: bool,
     signal_at: i64,
     rests: bool,
-    mail: VecDeque<(String, String)>,
     checked: i64,
     listed: i64,
     last: i64,
@@ -319,7 +317,6 @@ impl Miner {
             silent: false,
             signal_at: 0,
             rests: false,
-            mail: VecDeque::new(),
             checked: 0,
             listed: 0,
             last: 0,
@@ -451,7 +448,7 @@ impl Miner {
         if let Some(until) = self.resting(now) {
             due = due.min(until);
         }
-        if !self.mail.is_empty() {
+        if !self.store.settings.mail.is_empty() {
             due = due.min(self.post.due);
         }
         if self.current.is_some() {
@@ -498,23 +495,34 @@ impl Miner {
             }
             _ => text,
         };
-        self.mail.push_back((text, image.to_owned()));
-        if self.mail.len() > MOST_MAIL {
-            self.mail.pop_front();
+        self.store.settings.mail.push_back((text, image.to_owned()));
+        self.keep_mail();
+    }
+
+    fn keep_mail(&mut self) {
+        if let Err(e) = self.store.save() {
+            println!("{e}");
         }
     }
 
     async fn send_mail(&mut self, now: i64) {
         while self.post.due <= now
-            && let Some((text, image)) = self.mail.front().cloned()
+            && let Some((text, image)) = self.store.settings.mail.front().cloned()
         {
             let Some(letters) = self.store.settings.letters.clone() else {
-                return self.mail.clear();
+                self.store.settings.mail.clear();
+                return self.keep_mail();
             };
             match letters.send(&self.http, &text, &image).await {
                 Ok(()) => {
-                    self.mail.pop_front();
+                    self.store.settings.mail.pop_front();
+                    self.keep_mail();
                     self.post.done(now);
+                }
+                Err(Error::Refused(why)) => {
+                    self.store.settings.mail.pop_front();
+                    self.keep_mail();
+                    self.store.note(now, Kind::Problem, &why);
                 }
                 Err(Error::Net(why)) => {
                     self.post.failed(now, why, LONGEST_PAUSE);
@@ -523,7 +531,8 @@ impl Miner {
                     }
                 }
                 Err(e) => {
-                    self.mail.clear();
+                    self.store.settings.mail.clear();
+                    self.keep_mail();
                     self.store.note(now, Kind::Problem, &e.to_string());
                 }
             }
@@ -1772,7 +1781,7 @@ impl Miner {
                     return Err("This is not a web address".into());
                 }
                 if known.is_none_or(|known| known != letters.address) {
-                    self.mail.clear();
+                    self.store.settings.mail.clear();
                     let again = |key: &String| key.starts_with("held ") || key.starts_with("late ");
                     self.store.settings.told.retain(|key, _| !again(key));
                 }
@@ -1889,6 +1898,7 @@ impl Miner {
             redeem: old.redeem,
             paused: old.paused,
             letters: old.letters,
+            mail: old.mail,
             pick: None,
             awake: 0,
             games: clean(&new.games, MOST_GAMES),
@@ -2933,6 +2943,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_message_does_not_take_the_waiting_ones_with_it() {
+        for (status, left) in [(400, 2), (413, 2), (422, 2), (404, 0)] {
+            let mut t = Test::new(two_games(), &["Rust"]).await;
+            t.say(letters("https://ntfy.sh/topic")).await.unwrap();
+            for n in 1..=3 {
+                t.miner.store.settings.mail.push_back((format!("message {n}"), String::new()));
+            }
+            t.world(|w| (w.mail_status, w.mail_refuses) = (status, "message 1"));
+            t.miner.send_mail(START).await;
+            assert_eq!(t.world(|w| w.mail.len()), left, "{status}");
+            assert_eq!((t.miner.store.settings.mail.len(), t.noted("refused the message")), (0, 1), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_messages_survive_a_restart() {
+        let mut t = Test::new(two_games(), &["Tarkov"]).await;
+        t.say(letters("https://ntfy.sh/topic")).await.unwrap();
+        t.world(|w| w.mail_status = 503);
+        t.run(20 * MINUTE).await;
+        assert_eq!((t.noted("Claimed"), t.world(|w| w.mail.len())), (1, 0));
+        let mut t = Test::open(two_games(), &["Chess"], t.dir.clone()).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.world(|w| w.mail.clone()), ["ntfy.sh Abgeholt: Drop t1 (Tarkov)"]);
+        let mut t = Test::open(two_games(), &["Chess"], t.dir.clone()).await;
+        t.run(MINUTE).await;
+        assert_eq!(t.world(|w| w.mail.len()), 0);
+    }
+
+    #[tokio::test]
     async fn a_slow_service_gets_every_message_once() {
         let got = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2945,10 +2985,10 @@ mod tests {
         let mut t = Test::new(two_games(), &["Rust"]).await;
         (t.miner.http, t.miner.site) = (Http::new(), None);
         t.say(letters(&format!("http://{at}/hook"))).await.unwrap();
-        t.miner.mail.push_back(("Claimed one".into(), String::new()));
+        t.miner.store.settings.mail.push_back(("Claimed one".into(), String::new()));
         t.miner.send_mail(START).await;
         t.miner.send_mail(START + HOUR).await;
-        assert_eq!((got.load(Ordering::Relaxed), t.miner.mail.len()), (1, 0));
+        assert_eq!((got.load(Ordering::Relaxed), t.miner.store.settings.mail.len()), (1, 0));
     }
 
     #[tokio::test]
@@ -3366,12 +3406,12 @@ mod tests {
         t.say(Command::Restore { copy: copy.clone() }).await.unwrap();
         assert_eq!((t.state()["games"].clone(), t.miner.store.settings.letters.clone()), (json!(["Tarkov"]), None));
         t.say(letters("https://ntfy.sh/mine")).await.unwrap();
-        t.miner.mail.push_back(("waits".into(), String::new()));
+        t.miner.store.settings.mail.push_back(("waits".into(), String::new()));
         copy["games"] = json!(["Rust", "Tarkov"]);
         t.say(Command::Restore { copy }).await.unwrap();
         let kept = t.miner.store.settings.letters.clone().unwrap();
         assert_eq!((kept.address.as_str(), kept.about.len(), kept.lang.as_str()), ("https://ntfy.sh/mine", 4, "de"));
-        assert_eq!((t.state()["games"].clone(), t.miner.mail.len()), (json!(["Rust", "Tarkov"]), 1));
+        assert_eq!((t.state()["games"].clone(), t.miner.store.settings.mail.len()), (json!(["Rust", "Tarkov"]), 1));
         let saved = std::fs::read_to_string(t.dir.join("config/settings.json")).unwrap();
         assert!(saved.contains("ntfy.sh/mine") && !saved.contains("theirs"));
     }

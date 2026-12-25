@@ -94,6 +94,9 @@ impl Letters {
             Ok((status @ (429 | 500..=599), _)) => {
                 Err(Error::Net(format!("{host} does not take messages right now (status {status})")))
             }
+            Ok((status @ (400 | 413 | 422), _)) => {
+                Err(Error::Refused(format!("{host} refused the message (status {status})")))
+            }
             Ok((status, _)) => Err(Error::User(format!("{host} refused the message (status {status})"))),
             Err(Error::Net(why)) if why == SLOW => Ok(()),
             Err(_) => Err(Error::Net(format!("{host} cannot be reached for messages"))),
