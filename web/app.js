@@ -355,7 +355,7 @@ const artwork = () => (S.account && !S.paused && !S.resting && canMine() && (cur
 function hero() {
   const drop = currentDrop();
   const art = artwork() && picture(cover(artwork(), 1200), 'art');
-  const problem = S.problem && h('p', { class: 'note' }, said(S.problem));
+  const problem = S.problem && S.problem !== S.idle?.text && h('p', { class: 'note' }, said(S.problem));
   $('hero').classList.toggle('with-art', Boolean(art));
 
   if (!S.account && S.code) {

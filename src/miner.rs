@@ -1979,6 +1979,9 @@ impl Miner {
         if self.no_list() {
             return "Waiting for the list of campaigns".into();
         }
+        if self.choose.fails > 0 {
+            return self.choose.error.clone();
+        }
         if let Some(first) = self.order(now).first() {
             return format!("Nobody is streaming {} with drops right now", first.game.name);
         }
@@ -2770,6 +2773,18 @@ mod tests {
         t.world(|w| w.live("ann").refuses = false);
         t.run(HOUR + 6 * MINUTE).await;
         assert_eq!(with(&t), "ann");
+    }
+
+    #[tokio::test]
+    async fn an_outage_is_not_told_as_nobody_streaming() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(MINUTE).await;
+        t.world(|w| w.down = true);
+        t.run(5 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.idle().as_str()), ("nobody", "Twitch has a problem, trying again"));
+        t.world(|w| w.down = false);
+        t.run(6 * MINUTE).await;
+        assert_ne!(t.watching(), "nobody");
     }
 
     #[tokio::test]
