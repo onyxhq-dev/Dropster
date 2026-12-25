@@ -27,6 +27,7 @@ const LISTS: [&str; 6] = [
     "cache/badges.etag",
 ];
 const SORTED: [&str; 2] = ["config", "logs"];
+const TRIAL: &str = "trial";
 const MARK: &[u8] = b"DROPSTER";
 const VERSION: u8 = 1;
 pub const SALT: usize = 16;
@@ -100,12 +101,22 @@ impl Vault {
         let mut vault =
             Vault { root: root.to_owned(), closed: None, taken: vec![], sorted: false, stays: vec![], key: None };
         let key = key.map(str::trim).filter(|k| !k.is_empty());
-        vault.closed = vault.sort().and_then(|()| vault.unlock(key, owner)).err().map(|e| e.to_string());
+        let ready = vault.sort().and_then(|()| vault.unlock(key, owner)).and_then(|()| vault.try_out());
+        vault.closed = ready.err().map(|e| e.to_string());
         Arc::new(vault)
     }
 
     pub fn encrypted(&self) -> bool {
         self.key.is_some()
+    }
+
+    fn try_out(&self) -> Result<()> {
+        for folder in SORTED {
+            let path = self.root.join(folder).join(TRIAL);
+            write_file(&path, b"Dropster")?;
+            fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     fn folders(&self) -> Vec<(PathBuf, bool)> {
@@ -367,6 +378,20 @@ pub(crate) mod tests {
 
     pub(crate) fn holds(body: &[u8], text: &str) -> bool {
         body.windows(text.len()).any(|part| part == text.as_bytes())
+    }
+
+    #[test]
+    fn a_data_folder_that_cannot_be_written_closes_dropster() {
+        let dir = temp_dir();
+        for (name, key) in [("config", None), ("logs", None), ("logs", Some(KEY))] {
+            let root = dir.join(format!("{name}{}", key.is_some()));
+            put(root.join(name), b"a file and no folder").unwrap();
+            let vault = Vault::open(&root, key);
+            assert!(vault.closed.as_ref().is_some_and(|text| text.starts_with("data folder: ")), "{:?}", vault.closed);
+            assert!(vault.write(&root.join("cache/x"), b"{}").is_err());
+        }
+        let vault = Vault::open(&dir.join("fine"), None);
+        assert!(vault.closed.is_none() && files(&dir.join("fine")).is_empty());
     }
 
     #[test]
