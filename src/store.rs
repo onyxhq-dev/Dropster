@@ -8,6 +8,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::error::Result;
 use crate::letter::Letters;
@@ -313,14 +314,25 @@ fn read<T: Default + DeserializeOwned>(vault: &Vault, dir: &Path, name: &str) ->
         return Ok(read);
     }
     fs::rename(&path, dir.join(format!("{name}.broken")))?;
-    Ok(T::default())
+    let known = known::<T>(&body).unwrap_or_default();
+    Ok(known)
+}
+
+fn known<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let mut all: Map<String, Value> = serde_json::from_slice(body).ok()?;
+    all.retain(|key, value| {
+        let alone = Map::from_iter([(key.clone(), value.clone())]);
+        serde_json::from_value::<T>(alone.into()).is_ok()
+    });
+    serde_json::from_value(all.into()).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::account::tests::temp_dir;
-    use crate::vault::tests::{KEY, files, holds};
+    use crate::letter::About;
+    use crate::vault::tests::{KEY, files, holds, put};
 
     fn open(dir: &Path) -> Result<Store> {
         Store::open(&Vault::open(dir, None), dir)
@@ -399,6 +411,26 @@ mod tests {
         assert_eq!(store.stats.days.len(), 400);
         let (date, last) = store.stats.days.last_key_value().unwrap();
         assert_eq!((date.as_str(), last.games["Rust"]), ("1971-05-15", (60, 1)));
+    }
+
+    #[test]
+    fn a_setting_of_a_newer_version_does_not_empty_the_others() {
+        for unknown in [
+            r#""mode": "from_the_future""#,
+            r#""rest": "every full moon""#,
+            r#""letters": {"address": "https://ntfy.sh/t", "about": ["claimed", "moon"], "lang": "de"}"#,
+        ] {
+            let dir = temp_dir();
+            let body = format!(r#"{{"games": ["Rust", "Chess"], "points": true, {unknown}}}"#);
+            put(dir.join(SETTINGS), &body).unwrap();
+            let store = Store::open(&Vault::open(&dir, None), &dir).unwrap();
+            assert_eq!((store.settings.games.len(), store.settings.points), (2, true), "{unknown}");
+            assert!(store.settings.mode == Mode::EndingSoonest && store.settings.rest.is_none());
+            let about = store.settings.letters.map(|letters| letters.about);
+            assert_eq!(about, unknown.contains("ntfy").then(|| vec![About::Claimed]));
+            let again = Store::open(&Vault::open(&dir, None), &dir).unwrap();
+            assert_eq!(again.settings.games, ["Rust", "Chess"]);
+        }
     }
 
     #[test]

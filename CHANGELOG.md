@@ -4,6 +4,10 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Fixed
+
+- A setting that Dropster does not know no longer empties all others. That matters when you go back from a newer version.
+
 ## 0.1.3
 
 ### Added
