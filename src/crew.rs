@@ -3,10 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use futures_util::future::join_all;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use crate::campaign::now;
 use crate::error::{Error, Result};
@@ -17,6 +20,7 @@ use crate::vault::{ACCOUNTS, Vault};
 
 pub const FIRST: u32 = 1;
 const MOST: usize = 10;
+const GOODBYE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Person {
@@ -144,6 +148,12 @@ impl Crew {
         Some(answer)
     }
 
+    pub async fn stop(&self) {
+        let ids: Vec<u32> = self.seats().keys().copied().collect();
+        let all = ids.into_iter().map(|id| self.pass_on(id, Command::Stop));
+        let _ = timeout(GOODBYE, join_all(all)).await;
+    }
+
     pub fn state(&self, id: u32) -> Option<watch::Receiver<String>> {
         let (seats, people) = (self.seats(), self.people.borrow());
         let gone = !seats.contains_key(&id) || people.get(&id).is_some_and(|p| p.empty);
@@ -166,7 +176,6 @@ mod tests {
     use crate::vault::tests::{KEY, files, holds};
     use serde_json::Value;
     use std::path::Path;
-    use std::time::Duration;
 
     fn account(dir: &Path, user_id: &str, login: &str) {
         let account = Account {
@@ -224,6 +233,31 @@ mod tests {
         let people = crew.people.borrow().clone();
         let shown: Vec<_> = people.values().map(|p| (p.login.as_deref().unwrap(), p.text.as_str())).collect();
         assert_eq!(shown, [("one", "Mining Rust"), ("two", "Paused")]);
+    }
+
+    #[tokio::test]
+    async fn every_account_saves_its_statistics_at_a_stop() {
+        let dir = temp_dir();
+        account(&dir, "42", "one");
+        account(&dir.join("accounts/2"), "43", "two");
+        let (crew, _world) = open(&dir).await;
+        for id in [1, 2] {
+            until(&crew, id, |s| s["current"]["channel"] == "rust_one").await;
+        }
+        let places = ["logs/stats.json", "accounts/2/logs/stats.json"].map(|name| dir.join(name));
+        assert!(places.iter().all(|place| !place.exists()));
+        crew.stop().await;
+        assert!(places.iter().all(|place| place.exists()));
+    }
+
+    #[tokio::test]
+    async fn an_account_that_does_not_answer_does_not_hold_the_stop() {
+        let (state, (requests, _kept)) = (watch::channel(String::new()).0, mpsc::channel(1));
+        let (crew, task) = (Crew::new(Http::new(), Vault::open(&temp_dir(), None)), tokio::spawn(async {}));
+        crew.put(FIRST, Seat { state, requests, beat: Arc::default(), task });
+        let start = tokio::time::Instant::now();
+        crew.stop().await;
+        assert_eq!(start.elapsed().as_secs(), GOODBYE.as_secs());
     }
 
     #[tokio::test]

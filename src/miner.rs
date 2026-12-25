@@ -126,6 +126,8 @@ pub enum Command {
     Token {
         token: String,
     },
+    #[serde(skip)]
+    Stop,
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
@@ -1729,6 +1731,7 @@ impl Miner {
             }
             Command::Plan => return Ok(self.plan(now).to_string()),
             Command::Stats => return Ok(json!(self.store.stats).to_string()),
+            Command::Stop => self.store.save_stats(),
             Command::Wish { list, name, on } => self.wish(now, list, &name, on)?,
             Command::Points { on } => {
                 self.store.settings.points = on;
@@ -3147,6 +3150,19 @@ mod tests {
         assert!((28..34).contains(&minutes(rust)) && (13..18).contains(&minutes(tarkov)), "{stats}");
         let again = Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap();
         assert!(!again.stats.days.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_time_since_the_last_save_is_kept_at_a_stop() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(4 * MINUTE).await;
+        let saved = |t: &Test| {
+            let stats = Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap().stats;
+            stats.days.values().flat_map(|day| day.games.values()).map(|(seconds, _)| seconds).sum::<i64>()
+        };
+        assert_eq!(saved(&t), 0);
+        t.say(Command::Stop).await.unwrap();
+        assert!(saved(&t) >= 3 * MINUTE, "{}", saved(&t));
     }
 
     #[tokio::test]

@@ -54,10 +54,12 @@ async fn run(port: u16) -> Result<()> {
         }
         crew.start()?;
     }
-    tokio::select! {
-        done = serve(listener, router, SLOW) => Ok(done?),
+    let done = tokio::select! {
+        done = serve(listener, router, SLOW) => done,
         () = stopped() => Ok(()),
-    }
+    };
+    crew.stop().await;
+    Ok(done?)
 }
 
 async fn health(port: u16) -> Result<()> {
