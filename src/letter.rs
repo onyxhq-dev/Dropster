@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result, SLOW};
@@ -31,8 +31,14 @@ pub enum About {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Letters {
     pub address: String,
+    #[serde(deserialize_with = "known")]
     pub about: Vec<About>,
     pub lang: String,
+}
+
+fn known<'a, D: Deserializer<'a>>(from: D) -> std::result::Result<Vec<About>, D::Error> {
+    let all = Vec::<Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|about| serde_json::from_value(about).ok()).collect())
 }
 
 impl Letters {
