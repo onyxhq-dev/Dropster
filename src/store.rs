@@ -24,6 +24,7 @@ const SKIPS: usize = 500;
 const TEXT: usize = 300;
 const MORNING: i8 = 9;
 const ID: usize = 200;
+const MAIL: usize = 50;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +53,7 @@ pub struct Settings {
     pub rest: Option<Rest>,
     pub awake: i64,
     pub letters: Option<Letters>,
+    pub mail: VecDeque<(String, String)>,
     pub told: BTreeMap<String, i64>,
     pub hidden: BTreeSet<String>,
     pub redeem: BTreeMap<String, (String, String)>,
@@ -77,6 +79,7 @@ impl Settings {
         if let Some(letters) = &mut self.letters {
             letters.bound();
         }
+        self.mail.drain(..self.mail.len().saturating_sub(MAIL));
     }
 }
 

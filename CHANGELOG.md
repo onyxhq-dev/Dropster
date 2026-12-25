@@ -4,6 +4,11 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Fixed
+
+- Messages that wait for their service are sent after a restart too.
+- A message that the service refuses no longer takes the other waiting ones with it.
+
 ## 0.1.3
 
 ### Added
