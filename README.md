@@ -57,6 +57,8 @@ docker run -d --name dropster --restart unless-stopped -p 0.0.0.0:8477:8080 -v d
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. To encrypt the saved data, see below.
 
+To save the data in a folder of your server instead, give it to the user of the container first, for example with `mkdir dropster && sudo chown 99:100 dropster`, and use `-v ./dropster:/data`.
+
 ## Password
 
 Dropster needs no password, so everybody who can reach the page can use it. To change that, click Add a password under Settings, General.

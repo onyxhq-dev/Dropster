@@ -4,6 +4,10 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Fixed
+
+- When Dropster cannot write to its data folder, the page opens and says what to do. Before, the container started again and again without a page.
+
 ## 0.1.3
 
 ### Added
