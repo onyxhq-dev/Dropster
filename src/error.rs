@@ -14,6 +14,7 @@ pub enum Error {
     Data(&'static str),
     Io(String),
     User(String),
+    Refused(String),
     Unlinked,
 }
 
@@ -35,7 +36,7 @@ impl fmt::Display for Error {
             Error::Twitch(s) => write!(f, "Twitch refused: {s}"),
             Error::Data(s) => write!(f, "unexpected answer: {s}"),
             Error::Io(s) => write!(f, "data folder: {s}"),
-            Error::User(s) => write!(f, "{s}"),
+            Error::User(s) | Error::Refused(s) => write!(f, "{s}"),
             Error::Unlinked => write!(f, "the game account is not linked"),
         }
     }
