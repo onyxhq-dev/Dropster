@@ -10,6 +10,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 - A message that the service refuses no longer takes the other waiting ones with it.
 - The statistics no longer lose the last minutes when Dropster stops or is updated.
 - When Dropster cannot write to its data folder, the page opens and says what to do. Before, the container started again and again without a page.
+- A setting that Dropster does not know no longer empties all others. That matters when you go back from a newer version.
 
 ## 0.1.3
 
