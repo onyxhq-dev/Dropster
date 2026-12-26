@@ -52,8 +52,29 @@ The Apps page comes from the Community Applications plugin.
 ## Install anywhere else
 
 ```sh
-docker run -d --name dropster --restart unless-stopped -p 0.0.0.0:8477:8080 -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
+docker run -d --name dropster --restart unless-stopped -p 0.0.0.0:8477:8080 -e TZ=Europe/Berlin -v dropster:/data ghcr.io/onyxhq-dev/dropster:latest
 ```
+
+Or with Docker Compose, as `compose.yaml`:
+
+```yaml
+services:
+  dropster:
+    image: ghcr.io/onyxhq-dev/dropster:latest
+    container_name: dropster
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:8477:8080"
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - dropster:/data
+
+volumes:
+  dropster:
+```
+
+`TZ` is your time zone. Without it the days in the statistics and the weekly message follow UTC.
 
 The page is at `http://your-server:8477`. It has no encryption of its own, so keep it inside your home network. To encrypt the saved data, see below.
 
