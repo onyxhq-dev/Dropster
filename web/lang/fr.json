@@ -387,6 +387,7 @@
   "Announced for {}: {}": "Annoncé pour {} : {}",
   "Started for {}: {}": "Commencé pour {} : {}",
   "Link your game account to get {} ({})": "Associez votre compte de jeu pour obtenir {} ({})",
+  "Last day to link your game account for {} ({})": "Dernier jour pour associer votre compte de jeu pour {} ({})",
   "Not enough time left for {}": "Il ne reste pas assez de temps pour {}",
   "Last week: drops {}, hours {}, channel points {}": "La semaine dernière : drops {}, heures {}, points de chaîne {}",
   "Last week: drops {}, hours {}": "La semaine dernière : drops {}, heures {}",

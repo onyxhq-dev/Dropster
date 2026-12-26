@@ -30,6 +30,8 @@ const COUNTER_EVERY: u32 = 3;
 const STREAM_EVERY: u32 = 15;
 const SIGNAL_PAUSE: i64 = 10 * 60;
 const AVOID: i64 = 5 * 60;
+const LAST_DAY: i64 = 24 * 60 * 60;
+const SOON: i64 = LAST_DAY + LAST_DAY / 2;
 const TURN: i64 = 30 * 60;
 const AHEAD: i64 = 3 * 60;
 const RISEN: i64 = 5 * 60;
@@ -857,7 +859,7 @@ impl Miner {
             self.store.save()?;
         }
         self.held = held;
-        self.tell_held()?;
+        self.tell_held(now)?;
         self.inventory = Some(inventory);
         self.rebuild();
         self.handed_out(now, &before);
@@ -878,7 +880,7 @@ impl Miner {
             let claimed = match site.claim(&claim.claim_id).await {
                 Err(Error::Login) => return Err(Error::Login),
                 Err(Error::Unlinked) => {
-                    self.unlinked(claim)?;
+                    self.unlinked(now, claim)?;
                     continue;
                 }
                 Err(e) => {
@@ -922,11 +924,11 @@ impl Miner {
         Ok(now + pause)
     }
 
-    fn unlinked(&mut self, claim: Claim) -> Result<()> {
+    fn unlinked(&mut self, now: i64, claim: Claim) -> Result<()> {
         let campaign = claim.claim_id.split('/').next().unwrap_or_default();
         self.links.insert(campaign.to_owned(), false);
         self.held.push(claim);
-        self.tell_held()
+        self.tell_held(now)
     }
 
     fn events(&self) -> Vec<Campaign> {
@@ -966,16 +968,23 @@ impl Miner {
         }
     }
 
-    fn tell_held(&mut self) -> Result<()> {
+    fn tell_held(&mut self, now: i64) -> Result<()> {
         if !self.wants(About::Link) {
             return Ok(());
         }
         let told = &mut self.store.settings.told;
-        let new: Vec<Claim> =
-            self.held.iter().filter(|h| told.insert(format!("held {}", h.key), h.until).is_none()).cloned().collect();
-        for claim in &new {
-            let text = format!("Link your game account to get {} ({})", claim.name, claim.game);
-            self.tell(About::Link, &text, &claim.image);
+        let mut new = Vec::new();
+        for h in &self.held {
+            let first = told.insert(format!("held {}", h.key), h.until).is_none();
+            let near = h.until - now <= if first { SOON } else { LAST_DAY };
+            let last = near && told.insert(format!("last {}", h.key), h.until).is_none();
+            let what = if first { "Link your game account to get" } else { "Last day to link your game account for" };
+            if first || last {
+                new.push((format!("{what} {} ({})", h.name, h.game), h.image.clone()));
+            }
+        }
+        for (text, image) in &new {
+            self.tell(About::Link, text, image);
         }
         if new.is_empty() { Ok(()) } else { self.store.save() }
     }
@@ -1786,7 +1795,7 @@ impl Miner {
                 }
                 if known.is_none_or(|known| known != letters.address) {
                     self.store.settings.mail.clear();
-                    let again = |key: &String| key.starts_with("held ") || key.starts_with("late ");
+                    let again = |key: &String| ["held ", "last ", "late "].iter().any(|kind| key.starts_with(kind));
                     self.store.settings.told.retain(|key, _| !again(key));
                 }
                 let new = !self.wants(About::Week);
@@ -1796,7 +1805,7 @@ impl Miner {
                 }
                 self.store.save().map_err(plain)?;
                 self.post = Job::default();
-                self.tell_held().map_err(plain)?;
+                self.tell_held(now).map_err(plain)?;
                 self.warn(now);
             }
             Command::TestMessage => {
@@ -3196,6 +3205,23 @@ mod tests {
         t.run(2 * HOUR).await;
         let told = |t: &Test| t.world(|w| w.mail.iter().filter(|m| m.contains("Tarkov")).count());
         assert_eq!(told(&t), 1);
+    }
+
+    #[tokio::test]
+    async fn a_drop_that_still_waits_for_a_link_is_told_again_on_its_last_day() {
+        for (hours, told) in [(72, 2), (24, 1)] {
+            let mut world = two_games();
+            (world.campaigns[1].linked, world.campaigns[1].ends) = (false, START + hours * HOUR - 24 * HOUR);
+            world.minutes.insert("t1".into(), 15);
+            let mut t = Test::new(world, &["Rust"]).await;
+            t.say(letters("https://ntfy.sh/t")).await.unwrap();
+            let mails = |t: &Test, text: &str| t.world(|w| w.mail.iter().filter(|m| m.contains(text)).count());
+            t.run(2 * HOUR).await;
+            let until = t.miner.held[0].until;
+            assert_eq!((mails(&t, "Tarkov"), mails(&t, "Letzter Tag")), (1, 0), "{hours}");
+            t.run((until - t.now - HOUR).max(0)).await;
+            assert_eq!((mails(&t, "Tarkov"), mails(&t, "Letzter Tag")), (told, told - 1), "{hours}");
+        }
     }
 
     #[tokio::test]

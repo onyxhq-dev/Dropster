@@ -4,6 +4,10 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Added
+
+- A drop that still waits for a linked account is told a second time on its last day.
+
 ### Changed
 
 - On a phone the options of a campaign are next to its name, so more campaigns fit on the screen.
