@@ -611,7 +611,7 @@ impl Miner {
         let Some(week) = self.store.last_week(now) else {
             return;
         };
-        if self.store.settings.told.insert(format!("week {}", week.told), now).is_some() {
+        if self.store.settings.told.insert(week.key(), now).is_some() {
             return;
         }
         if let Err(e) = self.store.save() {
@@ -1789,7 +1789,11 @@ impl Miner {
                     let again = |key: &String| key.starts_with("held ") || key.starts_with("late ");
                     self.store.settings.told.retain(|key, _| !again(key));
                 }
+                let new = !self.wants(About::Week);
                 self.store.settings.letters = Some(letters).filter(|l| !l.address.is_empty());
+                if let Some(week) = self.store.last_week(now).filter(|week| new && week.late) {
+                    self.store.settings.told.insert(week.key(), now);
+                }
                 self.store.save().map_err(plain)?;
                 self.post = Job::default();
                 self.tell_held().map_err(plain)?;
@@ -3163,6 +3167,22 @@ mod tests {
             assert_eq!(t.world(|w| w.mail.clone()), [format!("ntfy.sh Last week: drops 2, hours 5{more}")]);
             t.run(7 * DAY).await;
             assert_eq!(t.world(|w| w.mail.len()), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_week_is_told_later_when_dropster_was_off_on_monday() {
+        for (off, told) in [(4 * DAY, 1), (8 * DAY, 1), (12 * DAY, 0)] {
+            let mut t = Test::new(two_games(), &["Chess"]).await;
+            t.say(about(&[About::Week])).await.unwrap();
+            t.miner.store.got(START, "Rust");
+            t.miner.store.save_stats();
+            let mut t = Test::open(World::new(START + off), &["Chess"], t.dir.clone()).await;
+            t.now = START + off;
+            t.run(HOUR).await;
+            assert_eq!(t.world(|w| w.mail.len()), told, "{off}");
+            t.run(DAY).await;
+            assert_eq!(t.world(|w| w.mail.len()), told, "{off}");
         }
     }
 
