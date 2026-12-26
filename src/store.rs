@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jiff::civil::{Date, Weekday};
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::de::DeserializeOwned;
@@ -165,9 +165,16 @@ pub struct Day {
 
 pub struct Week {
     pub told: String,
+    pub late: bool,
     pub seconds: i64,
     pub drops: u32,
     pub points: i64,
+}
+
+impl Week {
+    pub fn key(&self) -> String {
+        format!("week {}", self.told)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -276,11 +283,12 @@ impl Store {
     pub fn last_week(&self, now: i64) -> Option<Week> {
         let time = here(now);
         let today = time.date();
-        if today.weekday() != Weekday::Monday || time.hour() < MORNING {
+        let monday = today.checked_sub(i64::from(today.weekday().to_monday_zero_offset()).days()).ok()?;
+        if today == monday && time.hour() < MORNING {
             return None;
         }
-        let first = today.checked_sub(7.days()).ok()?.to_string();
-        let mut week = Week { told: today.to_string(), seconds: 0, drops: 0, points: 0 };
+        let first = monday.checked_sub(7.days()).ok()?.to_string();
+        let mut week = Week { told: monday.to_string(), late: today != monday, seconds: 0, drops: 0, points: 0 };
         for day in self.stats.days.range(first..week.told.clone()).map(|(_, day)| day) {
             week.points += day.points;
             for (seconds, drops) in day.games.values() {
