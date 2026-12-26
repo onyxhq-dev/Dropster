@@ -26,6 +26,7 @@ const TEXT: usize = 300;
 const MORNING: i8 = 9;
 const ID: usize = 200;
 const MAIL: usize = 50;
+const AGAIN: i64 = 60;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,6 +196,9 @@ pub struct Store {
     pub settings: Settings,
     pub activity: VecDeque<Event>,
     pub stats: Stats,
+    pub trouble: Option<String>,
+    full: BTreeSet<&'static str>,
+    tried: i64,
 }
 
 impl Store {
@@ -206,6 +210,9 @@ impl Store {
             settings: read(vault, dir, SETTINGS)?,
             activity: read(vault, dir, ACTIVITY)?,
             stats: read(vault, dir, STATS)?,
+            trouble: None,
+            full: BTreeSet::new(),
+            tried: 0,
         };
         store.save()?;
         Ok(store)
@@ -213,7 +220,37 @@ impl Store {
 
     pub fn save(&mut self) -> Result<()> {
         self.settings.bound();
-        self.vault.write(&self.dir.join(SETTINGS), &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
+        self.put(SETTINGS, &serde_json::to_vec_pretty(&self.settings).expect("plain texts"))
+    }
+
+    pub fn save_again(&mut self, now: i64) {
+        if self.full.is_empty() || (self.tried..self.tried + AGAIN).contains(&now) {
+            return;
+        }
+        self.tried = now;
+        for name in self.full.clone() {
+            let body = match name {
+                SETTINGS => serde_json::to_vec_pretty(&self.settings),
+                ACTIVITY => serde_json::to_vec(&self.activity),
+                _ => serde_json::to_vec(&self.stats),
+            };
+            let _ = self.put(name, &body.expect("plain texts"));
+        }
+    }
+
+    fn put(&mut self, name: &'static str, body: &[u8]) -> Result<()> {
+        let done = self.vault.write(&self.dir.join(name), body);
+        match &done {
+            Ok(()) => {
+                self.full.remove(name);
+                self.trouble.take_if(|_| self.full.is_empty());
+            }
+            Err(e) => {
+                self.full.insert(name);
+                self.trouble = Some(e.to_string());
+            }
+        }
+        done
     }
 
     fn day(&mut self, now: i64) -> &mut Day {
@@ -253,9 +290,9 @@ impl Store {
         Some(week)
     }
 
-    pub fn save_stats(&self) {
+    pub fn save_stats(&mut self) {
         let body = serde_json::to_vec(&self.stats).expect("plain texts");
-        if let Err(e) = self.vault.write(&self.dir.join(STATS), &body) {
+        if let Err(e) = self.put(STATS, &body) {
             println!("{e}");
         }
     }
@@ -291,7 +328,7 @@ impl Store {
             keep
         });
         let body = serde_json::to_vec(&self.activity).expect("plain texts");
-        if let Err(e) = self.vault.write(&self.dir.join(ACTIVITY), &body) {
+        if let Err(e) = self.put(ACTIVITY, &body) {
             println!("{e}");
         }
     }
