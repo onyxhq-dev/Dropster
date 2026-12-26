@@ -381,7 +381,7 @@ function hero() {
   if (S.paused) {
     return [
       h('h1', {}, t('Paused')),
-      h('p', { class: 'lead' }, here(t('Nothing is being watched. What you have earned so far stays on Twitch.'))),
+      h('p', { class: 'lead' }, S.pause_ends ? t('Nothing is being watched. It goes on {}.', timed('in', S.pause_ends)) : here(t('Nothing is being watched. What you have earned so far stays on Twitch.'))),
       problem,
       h('div', { class: 'acts' }, button(t('Resume'), () => tell({ do: 'resume' }))),
     ];
@@ -414,8 +414,9 @@ function hero() {
     drop.times > 1 && h('p', { class: 'who' }, t('Day {} of {}', drop.done + 1, drop.times)),
     problem,
     S.current.by_hand && h('p', { class: 'who' }, t('You picked this game. It stays until its drops are done.')),
-    h('div', { class: S.current.by_hand ? 'acts' : 'acts phone' },
+    h('div', { class: 'acts' },
       S.current.by_hand && button(t('Choose automatically'), () => tell({ do: 'mode', mode: S.mode }), 'act low'),
+      button(t('Pause'), askPause, 'act low'),
       button(t('Refresh'), () => tell({ do: 'refresh' }), 'act low phone')),
   ];
 }
@@ -732,7 +733,30 @@ function catalogRows() {
   });
 }
 
+function askPause() {
+  chosen = null;
+  $('choice').showModal();
+  render();
+}
+
+function untilMorning() {
+  const at = new Date(now() * 1000);
+  if (at.getHours() >= 4) at.setDate(at.getDate() + 1);
+  at.setHours(6, 0, 0, 0);
+  return Math.round(at / 1000 - now());
+}
+
+function breaks() {
+  const pause = seconds => async () => (await tell({ do: 'pause', seconds: seconds?.() ?? null })) && $('choice').close();
+  return [
+    h('div', { class: 'turn' }, h('h2', {}, t('Pause')), h('button', { type: 'button', class: 'small', title: t('Close'), 'aria-label': t('Close'), onclick: () => $('choice').close() }, icon('remove'))),
+    h('p', { class: 'dim' }, here(t('Nothing is being watched then. What you have earned so far stays on Twitch.'))),
+    h('div', { class: 'acts' }, button(t('For 2 hours'), pause(() => 7200), 'act low'), button(t('Until 6 in the morning'), pause(untilMorning), 'act low'), button(t('Until I resume'), pause(), 'act low')),
+  ];
+}
+
 function choice() {
+  if (!chosen) return breaks();
   const box = (key, text, note, checked, make, off) => h('label', { class: 'tick' }, h('input', {
     type: 'checkbox', checked, disabled: off, data: { key }, onchange: async e => {
       const command = make(e.currentTarget.checked);
@@ -1243,8 +1267,8 @@ function pauser() {
   const off = S.paused || S.resting;
   return [
     h('h2', {}, t('Mining')),
-    h('p', { class: 'dim' }, off ? t('Paused, nothing is being watched.') : here(t('Running. Pause it when you want to watch Twitch yourself.'))),
-    h('div', { class: 'acts' }, off ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), () => tell({ do: 'pause' }), 'act low')),
+    h('p', { class: 'dim' }, S.paused && S.pause_ends ? t('Nothing is being watched. It goes on {}.', timed('in', S.pause_ends)) : off ? t('Paused, nothing is being watched.') : here(t('Running. Pause it when you want to watch Twitch yourself.'))),
+    h('div', { class: 'acts' }, off ? button(t('Resume'), () => tell({ do: 'resume' })) : button(t('Pause'), askPause, 'act low')),
     h('div', { class: 'under' }, schedule()),
   ];
 }
@@ -1426,7 +1450,7 @@ function render() {
     draw('plan', [plans, catalogAt, Boolean(S.account), Boolean(S.current), S.paused, new Date().toDateString()], plan);
   } else if (at === 'mining') {
     const { campaign: id, drop, channel, by_hand } = S.current ?? {};
-    draw('hero', [by_hand, S.kick, S.account, S.code, S.signed_out, S.paused, S.resting, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
+    draw('hero', [by_hand, S.kick, S.account, S.code, S.signed_out, S.paused, S.pause_ends, S.resting, S.problem, S.idle, id, drop, channel, drops(currentCampaign()), artwork(), S.games.length > 0, S.mode], hero);
     draw('channels', [S.channels, channel], channels);
     draw('tracks', [S.mining, S.mining.map(m => [drops(campaign(m)), tone(campaign(m))]), drop], tracks);
     draw('shelf', [S.queue.map(campaign), S.games.length > 0, S.mode, Boolean(S.account)], shelf);
@@ -1458,7 +1482,7 @@ function render() {
     else if (open === 'messages') draw('part-messages', [S.notify, S.stars], messagesPart);
     else {
       draw('modes', S.mode, modes);
-      draw('pause', [S.kick, S.paused, Boolean(S.resting), S.rest], pauser);
+      draw('pause', [S.kick, S.paused, S.pause_ends, Boolean(S.resting), S.rest], pauser);
       draw('streamers', [S.streamers, S.kick], streamers);
       if (!S.kick) $('points').checked = S.points;
       $('never').hidden = byList();

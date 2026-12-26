@@ -30,6 +30,8 @@ const COUNTER_EVERY: u32 = 3;
 const STREAM_EVERY: u32 = 15;
 const SIGNAL_PAUSE: i64 = 10 * 60;
 const AVOID: i64 = 5 * 60;
+const MINUTE: i64 = 60;
+const LONGEST_BREAK: i64 = 7 * 24 * 60 * 60;
 const LAST_DAY: i64 = 24 * 60 * 60;
 const SOON: i64 = LAST_DAY + LAST_DAY / 2;
 const TURN: i64 = 30 * 60;
@@ -53,8 +55,20 @@ const LONG_ID: usize = 64;
 const MOST_SHOWN: usize = 1500;
 const FRIENDS: i64 = 60;
 const EVENTS_SILENT: &str = "The Twitch events could not be read for a day, Dropster may need an update";
-const PRIVATE: [&str; 11] =
-    ["login", "kick", "claimed", "pick", "paused", "told", "awake", "redeem", "hidden", "letters", "mail"];
+const PRIVATE: [&str; 12] = [
+    "login",
+    "kick",
+    "claimed",
+    "pick",
+    "paused",
+    "pause_ends",
+    "told",
+    "awake",
+    "redeem",
+    "hidden",
+    "letters",
+    "mail",
+];
 const MOST_ASKED: usize = 10;
 const MOST_SPOTS: usize = 20;
 const MOST_QUESTIONS: usize = 400;
@@ -85,7 +99,9 @@ pub enum Command {
         campaign: String,
         channel: String,
     },
-    Pause,
+    Pause {
+        seconds: Option<i64>,
+    },
     Resume,
     Refresh,
     Catalog,
@@ -420,6 +436,7 @@ impl Miner {
             let done = self.read_links(now).await;
             self.settle(now, done, |m| &mut m.link, LONGEST_PAUSE).await;
         }
+        self.end_pause(now);
         self.keep_schedule(now);
         if self.can_mine(now) && self.choose.due <= now {
             let done = self.choose_channel(now).await;
@@ -453,6 +470,9 @@ impl Miner {
         if let Some(until) = self.resting(now) {
             due = due.min(until);
         }
+        if self.store.settings.paused && self.store.settings.pause_ends > 0 {
+            due = due.min(self.store.settings.pause_ends);
+        }
         if !self.store.settings.mail.is_empty() {
             due = due.min(self.post.due);
         }
@@ -470,6 +490,17 @@ impl Miner {
     fn resting(&self, now: i64) -> Option<i64> {
         let settings = &self.store.settings;
         settings.rest.as_ref()?.until(now).filter(|until| settings.awake < *until)
+    }
+
+    fn end_pause(&mut self, now: i64) {
+        let settings = &mut self.store.settings;
+        if !settings.paused || !(1..=now).contains(&settings.pause_ends) {
+            return;
+        }
+        (settings.paused, settings.pause_ends) = (false, 0);
+        self.keep_mail();
+        self.store.note(now, Kind::Info, "Resumed");
+        self.choose.due = now;
     }
 
     fn keep_schedule(&mut self, now: i64) {
@@ -1728,8 +1759,9 @@ impl Miner {
                     None => return Err(format!("{login} is offline")),
                 }
             }
-            Command::Pause => {
+            Command::Pause { seconds } => {
                 self.store.settings.paused = true;
+                self.store.settings.pause_ends = seconds.map_or(0, |s| now + s.clamp(MINUTE, LONGEST_BREAK));
                 self.store.save().map_err(plain)?;
                 self.current = None;
                 self.poll = Job::default();
@@ -1914,6 +1946,7 @@ impl Miner {
             hidden: old.hidden,
             redeem: old.redeem,
             paused: old.paused,
+            pause_ends: old.pause_ends,
             letters: old.letters,
             mail: old.mail,
             pick: None,
@@ -1963,7 +1996,7 @@ impl Miner {
     }
 
     fn resume(&mut self, now: i64) -> std::result::Result<(), String> {
-        self.store.settings.paused = false;
+        (self.store.settings.paused, self.store.settings.pause_ends) = (false, 0);
         self.store.settings.awake = self.resting(now).unwrap_or(self.store.settings.awake);
         self.rests = false;
         self.store.save().map_err(plain)?;
@@ -2229,6 +2262,7 @@ impl Miner {
             "signed_out": self.signed_out,
             "offer": self.offer.as_ref().map(|a| &a.login),
             "paused": self.store.settings.paused,
+            "pause_ends": Some(self.store.settings.pause_ends).filter(|ends| self.store.settings.paused && *ends > 0),
             "problem": self.problem(now),
             "idle": idle,
             "current": current,
@@ -2356,7 +2390,6 @@ mod tests {
     use std::sync::Mutex;
 
     const START: i64 = 1_800_000_000;
-    const MINUTE: i64 = 60;
     const HOUR: i64 = 3600;
 
     struct Test {
@@ -2705,7 +2738,7 @@ mod tests {
         t.say(points(true)).await.unwrap();
         t.run(MINUTE).await;
         assert_eq!(with(&t), "cem");
-        t.say(Command::Pause).await.unwrap();
+        t.say(Command::Pause { seconds: None }).await.unwrap();
         t.run(MINUTE).await;
         assert_eq!((with(&t).as_str(), t.miner.current.is_none()), ("nobody", true));
     }
@@ -3925,7 +3958,7 @@ mod tests {
         t.run(2 * MINUTE).await;
         assert_eq!(t.watching(), "rust_one");
         for command in [Command::Resume, Command::Mine { campaign: "rust".into() }] {
-            t.say(Command::Pause).await.unwrap();
+            t.say(Command::Pause { seconds: None }).await.unwrap();
             t.run(2 * MINUTE).await;
             t.say(command).await.unwrap();
             t.run(2 * MINUTE).await;
@@ -4244,7 +4277,7 @@ mod tests {
         let mut t = Test::open(long_tarkov(), &["Rust"], t.dir.clone()).await;
         t.run(5 * MINUTE).await;
         assert_eq!((t.watching().as_str(), t.state()["current"]["by_hand"].as_bool()), ("tarkov_one", Some(true)));
-        t.say(Command::Pause).await.unwrap();
+        t.say(Command::Pause { seconds: None }).await.unwrap();
         t.run(5 * MINUTE).await;
         assert_eq!(t.watching(), "nobody");
         t.say(Command::Resume).await.unwrap();
@@ -4454,16 +4487,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pause_with_an_end_ends_by_itself() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(2 * MINUTE).await;
+        t.say(Command::Pause { seconds: Some(2 * HOUR) }).await.unwrap();
+        let ends = t.now + 2 * HOUR;
+        assert_eq!((&t.state()["paused"], &t.state()["pause_ends"]), (&json!(true), &json!(ends)));
+        let mut t = Test::open(two_games(), &["Rust"], t.dir.clone()).await;
+        t.now = ends - 10 * MINUTE;
+        t.run(9 * MINUTE).await;
+        assert_eq!((t.watching().as_str(), t.noted("Resumed")), ("nobody", 0));
+        t.run(3 * MINUTE).await;
+        let s = t.state();
+        assert_eq!((t.watching().as_str(), t.noted("Resumed")), ("rust_one", 1));
+        assert_eq!((&s["paused"], &s["pause_ends"]), (&json!(false), &Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_pause_without_an_end_or_ended_by_hand_stays_as_it_is() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.say(Command::Pause { seconds: Some(HOUR) }).await.unwrap();
+        t.say(Command::Pause { seconds: None }).await.unwrap();
+        t.run(3 * HOUR).await;
+        assert_eq!((t.watching().as_str(), &t.state()["pause_ends"]), ("nobody", &Value::Null));
+        t.say(Command::Pause { seconds: Some(HOUR) }).await.unwrap();
+        t.say(Command::Resume).await.unwrap();
+        t.run(2 * HOUR).await;
+        assert_eq!(t.noted("Resumed"), 1);
+        for (seconds, long) in [(-5, MINUTE), (i64::MAX, LONGEST_BREAK)] {
+            t.say(Command::Pause { seconds: Some(seconds) }).await.unwrap();
+            assert_eq!(t.state()["pause_ends"], json!(t.now + long));
+        }
+        let old: Command = serde_json::from_value(json!({"do": "pause"})).unwrap();
+        assert!(matches!(old, Command::Pause { seconds: None }));
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_ends_inside_the_schedule_leaves_it_to_the_schedule() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        let minute = START.rem_euclid(DAY) / 60;
+        let rest = Rest { from: minute, to: (minute + 240) % 1440, days: (1..=7).collect(), zone: "UTC".into() };
+        t.say(Command::Pause { seconds: Some(HOUR) }).await.unwrap();
+        t.say(Command::Rest { rest: Some(rest) }).await.unwrap();
+        t.run(3 * HOUR).await;
+        assert_eq!((t.watching().as_str(), t.state()["resting"].is_null()), ("nobody", false));
+        t.run(HOUR + 10 * MINUTE).await;
+        assert_ne!(t.watching(), "nobody");
+    }
+
+    #[tokio::test]
     async fn paused_asks_for_no_stream() {
         let mut t = Test::new(two_games(), &["Rust"]).await;
-        t.say(Command::Pause).await.unwrap();
+        t.say(Command::Pause { seconds: None }).await.unwrap();
         t.run(2 * HOUR).await;
         assert_eq!(t.world(|w| w.asked("usher") + w.asked("video") + w.asked("PlaybackAccessToken")), 0);
         assert!(t.state()["paused"].as_bool().unwrap());
         t.say(Command::Resume).await.unwrap();
         t.run(MINUTE).await;
         assert_eq!(t.watching(), "rust_one");
-        t.say(Command::Pause).await.unwrap();
+        t.say(Command::Pause { seconds: None }).await.unwrap();
         t.run(0).await;
         assert_eq!(t.watching(), "nobody");
     }

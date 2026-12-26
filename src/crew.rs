@@ -227,7 +227,7 @@ mod tests {
             assert_eq!((state["seat"].as_u64(), state["account"]["login"].as_str()), (Some(id.into()), Some(login)));
         }
         assert_eq!(world.lock().unwrap().asked("twitch-alerts"), 1);
-        crew.tell(2, Command::Pause).await.unwrap().unwrap();
+        crew.tell(2, Command::Pause { seconds: None }).await.unwrap().unwrap();
         until(&crew, 2, |s| s["paused"] == true).await;
         assert_eq!(until(&crew, 1, |_| true).await["paused"], false);
         let people = crew.people.borrow().clone();
@@ -336,7 +336,7 @@ mod tests {
         assert!(dir.join("accounts/2/config/account.json").exists());
         crew.tell(2, Command::SignOut).await.unwrap().unwrap();
         assert!(!dir.join("accounts/2").exists() && dir.join("config/account.json").exists());
-        assert!(crew.tell(2, Command::Pause).await.is_none());
+        assert!(crew.tell(2, Command::Pause { seconds: None }).await.is_none());
         assert_eq!(crew.people.borrow().keys().copied().collect::<Vec<_>>(), [1]);
         assert!(until(&crew, 2, |_| true).await["seat"] == 1);
         crew.tell(1, Command::SignOut).await.unwrap().unwrap();
@@ -370,7 +370,7 @@ mod tests {
             Crew::new(Http::fake(serve(&Arc::new(Mutex::new(World::new(now())))).await), Vault::open(&dir, None));
         let asking = crew.list.lock().await;
         soon(async { crew.start().unwrap() }).await;
-        soon(crew.tell(1, Command::Pause)).await.unwrap().unwrap();
+        soon(crew.tell(1, Command::Pause { seconds: None })).await.unwrap().unwrap();
         let both = soon(async { tokio::join!(async { crew.add() }, async { crew.add() }) }).await;
         assert_eq!((both.0.unwrap(), both.1.unwrap(), crew.seats().len()), (2, 2, 2));
         drop(asking);

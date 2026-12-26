@@ -46,6 +46,7 @@ pub struct Settings {
     pub games: Vec<String>,
     pub pick: Option<String>,
     pub paused: bool,
+    pub pause_ends: i64,
     pub claimed: BTreeMap<String, i64>,
     pub never: Vec<String>,
     pub streamers: Vec<String>,
