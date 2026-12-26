@@ -435,6 +435,7 @@ impl Miner {
         self.news(now, true);
         self.sum_up(now);
         self.send_mail(now).await;
+        self.store.save_again(now);
         self.publish(now);
 
         let mut due = self.lists.due;
@@ -888,8 +889,8 @@ impl Miner {
             };
             if claimed {
                 self.store.settings.claimed.insert(claim.key, claim.ends_at);
-                self.store.save()?;
                 self.earned(now, claim.day, &claim.name, &claim.game, &claim.image);
+                self.store.save()?;
             } else {
                 refused = true;
                 let text =
@@ -1961,7 +1962,7 @@ impl Miner {
     fn problem(&self, now: i64) -> Option<&str> {
         let poll = self.current.as_ref().map(|_| &self.poll);
         let others = [&self.look, &self.choose, &self.login, &self.lists, &self.link];
-        poll.into_iter().chain(others).find_map(|j| j.problem(now))
+        poll.into_iter().chain(others).find_map(|j| j.problem(now)).or(self.store.trouble.as_deref())
     }
 
     fn no_list(&self) -> bool {
@@ -2773,6 +2774,39 @@ mod tests {
         t.world(|w| w.live("ann").refuses = false);
         t.run(HOUR + 6 * MINUTE).await;
         assert_eq!(with(&t), "ann");
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_is_shown_and_costs_no_claim() {
+        for name in ["config/settings.json", "logs/activity.json", "logs/stats.json"] {
+            let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+            t.say(letters("https://ntfy.sh/topic")).await.unwrap();
+            t.run(5 * MINUTE).await;
+            let taken = t.dir.join(format!("{name}.tmp"));
+            std::fs::create_dir_all(&taken).unwrap();
+            t.run(2 * HOUR).await;
+            assert_eq!(
+                (t.world(|w| w.claimed.len()), t.noted("Claimed"), t.world(|w| w.mail.len())),
+                (3, 3, 3),
+                "{name}"
+            );
+            assert!(t.state()["problem"].as_str().is_some_and(|text| text.starts_with("data folder: ")), "{name}");
+            std::fs::remove_dir(&taken).unwrap();
+            t.run(HOUR).await;
+            assert!(t.state()["problem"].is_null(), "{name}");
+            let saved = Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap();
+            let claims = saved.activity.iter().filter(|e| e.kind == Kind::Claimed).count();
+            let counted: u32 =
+                saved.stats.days.values().flat_map(|day| day.games.values()).map(|(_, drops)| drops).sum();
+            assert_eq!((claims, counted, saved.settings.claimed.len()), (3, 3, 3), "{name}");
+            t.world(|w| {
+                w.campaign("chess", "Chess", 48, &[("c1", 15)]);
+                w.channel("chess_one", "Chess");
+            });
+            t.say(Command::Games { games: vec!["Chess".into()] }).await.unwrap();
+            t.run(2 * HOUR).await;
+            assert_eq!((t.noted("Claimed"), t.state()["problem"].is_null()), (4, true), "{name}");
+        }
     }
 
     #[tokio::test]
