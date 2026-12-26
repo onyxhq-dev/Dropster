@@ -1,0 +1,13 @@
+name: Idea
+description: Something Dropster could do
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should Dropster do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What do you need it for?

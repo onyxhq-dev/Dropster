@@ -1,0 +1,45 @@
+name: Something does not work
+description: A drop is missing, a page is wrong or Dropster does not start
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      description: Name the game and the drop if it is about one. A picture of the page helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: It is on the page under Settings, General.
+      placeholder: "0.1.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: site
+    attributes:
+      label: Is it about Twitch or Kick?
+      options:
+        - Twitch
+        - Kick
+        - Both or neither
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where does Dropster run?
+      options:
+        - Unraid
+        - Docker on Linux
+        - Docker on Windows or macOS
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Last lines of the log
+      description: From Activity on the page, or from docker logs dropster. Remove what you do not want to show.
+      render: text
