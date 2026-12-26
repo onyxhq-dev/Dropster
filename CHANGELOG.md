@@ -8,6 +8,7 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 - Pause is on the Mining page now, for 2 hours, until 6 in the morning or until you resume.
 - A drop that still waits for a linked account is told a second time on its last day.
+- The appearance can follow the light or dark setting of your device.
 
 ### Changed
 

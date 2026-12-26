@@ -1356,10 +1356,10 @@ function generalPart() {
         type: 'button', lang: id, 'aria-pressed': String(id === lang), data: { key: 'lang' + id }, onclick: () => change(id),
       }, name)))),
     h('div', { class: 'block' }, h('h2', {}, t('Appearance')),
-      h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Appearance') }, [['dark', t('Dark')], ['light', t('Light')]].map(([id, name]) => h('button', {
-        type: 'button', 'aria-pressed': String(id === document.documentElement.dataset.look), data: { key: 'look' + id }, onclick: () => {
+      h('div', { class: 'filter langs', role: 'group', 'aria-label': t('Appearance') }, [['dark', t('Dark')], ['light', t('Light')], ['device', t('Like the device')]].map(([id, name]) => h('button', {
+        type: 'button', 'aria-pressed': String(id === looks()), data: { key: 'look' + id }, onclick: () => {
           localStorage.setItem('look', id);
-          wear(id);
+          wear();
           render();
         },
       }, name))),
@@ -1478,7 +1478,7 @@ function render() {
     tabs('tabs', PARTS, open);
     for (const [id] of PARTS) $('part-' + id).hidden = id !== open;
     if (open === 'accounts') draw('part-accounts', [people, S.kick, S.account, S.offer, S.games, found], crewPart);
-    else if (open === 'general') draw('part-general', [S.version, document.documentElement.dataset.look, accent, seat, widgetKey, encrypted, guarded, asking], generalPart);
+    else if (open === 'general') draw('part-general', [S.version, looks(), accent, seat, widgetKey, encrypted, guarded, asking], generalPart);
     else if (open === 'messages') draw('part-messages', [S.notify, S.stars], messagesPart);
     else {
       draw('modes', S.mode, modes);
@@ -1638,6 +1638,7 @@ async function start() {
 }
 
 document.addEventListener('visibilitychange', () => !document.hidden && listen(20000));
+daylight.addEventListener('change', render);
 addEventListener('popstate', () => {
   if ($('choice').open) $('choice').close();
   render();
