@@ -35,6 +35,9 @@ async fn run(port: u16) -> Result<()> {
     let listener = listen((std::net::Ipv4Addr::UNSPECIFIED, port).into())
         .map_err(|e| Error::User(format!("Port {port} cannot be used: {e}")))?;
     println!("Dropster {} is on port {port}", version());
+    if std::env::var("PORT").is_ok_and(|p| !p.is_empty() && p.parse::<u16>().is_err()) {
+        println!("PORT is not the number of a port, so {port} is used");
+    }
     if crew.vault.sorted {
         println!("The files in the data folder are now sorted into config, logs and cache");
     }
