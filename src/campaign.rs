@@ -219,7 +219,7 @@ struct RawEdge {
 struct RawBenefit {
     id: String,
     name: Option<String>,
-    #[serde(alias = "kind")]
+    kind: Option<String>,
     distribution_type: Option<String>,
     #[serde(rename = "imageAssetURL", alias = "imageUrl")]
     image: Option<String>,
@@ -367,7 +367,7 @@ impl RawDrop {
                 .map(|b| Reward {
                     id: b.id,
                     name: label(&b.name.unwrap_or_default()),
-                    badge: matches!(b.distribution_type.as_deref(), Some("BADGE" | "EMOTE" | "UNKNOWN")),
+                    badge: matches!(b.kind.or(b.distribution_type).as_deref(), Some("BADGE" | "EMOTE" | "UNKNOWN")),
                     image: picture(b.image),
                     link: String::new(),
                 })
@@ -884,6 +884,25 @@ pub(crate) mod tests {
             v["campaigns"][0]["drops"][0]["rewards"][0]["kind"] = json!(kind);
             let all = parse_list(v.to_string().as_bytes()).unwrap();
             assert_eq!(all[0].drops[0].rewards[0].badge, free, "{kind}");
+        }
+    }
+    #[test]
+    fn a_reward_may_name_its_kind_in_both_ways_or_in_one() {
+        for (names, free) in [
+            (json!({"kind": "EMOTE", "distributionType": "EMOTE"}), true),
+            (json!({"kind": "UNKNOWN", "distributionType": null}), true),
+            (json!({"kind": "IN_GAME_ITEM", "distributionType": "DIRECT_ENTITLEMENT"}), false),
+            (json!({"kind": "BADGE"}), true),
+            (json!({"distributionType": "BADGE"}), true),
+            (json!({"distributionType": "DIRECT_ENTITLEMENT"}), false),
+            (json!({}), false),
+        ] {
+            let mut v: Value = serde_json::from_slice(LIST).unwrap();
+            let reward = v["campaigns"][0]["drops"][0]["rewards"][0].as_object_mut().unwrap();
+            reward.retain(|key, _| key != "kind" && key != "distributionType");
+            reward.extend(names.as_object().unwrap().clone());
+            let all = parse_list(v.to_string().as_bytes()).unwrap();
+            assert_eq!((all.len(), all[0].drops[0].rewards[0].badge), (9, free), "{names}");
         }
     }
     #[test]

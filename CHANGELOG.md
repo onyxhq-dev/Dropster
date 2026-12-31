@@ -4,6 +4,10 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+### Fixed
+
+- New campaigns show up again. The campaign list service changed its list on December 30, and Dropster could not read it any more and said that the service does not answer.
+
 ## 0.1.3
 
 ### Added

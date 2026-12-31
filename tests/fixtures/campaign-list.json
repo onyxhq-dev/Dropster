@@ -17,6 +17,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_BDG_05",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/b1b96f69-ef32-400b-b609-49c533785209.png",
        "kind": "IN_GAME_ITEM",
@@ -35,6 +36,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_002",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/f9e1f2f2-1ba1-4157-b7de-778f5f08a11c.png",
        "kind": "IN_GAME_ITEM",
@@ -53,6 +55,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "6da09649-1fda-4446-a061-cacd8e21b886_CUSTOM_ID_WAF_BNR_06",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/9475979e-b08b-400d-8051-69045bb2d775.png",
        "kind": "IN_GAME_ITEM",
@@ -126,6 +129,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "b4b286f3-f28e-11f1-bedc-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/7977930a-522c-4b98-b706-19293aa6733d.png",
        "kind": "IN_GAME_ITEM",
@@ -199,6 +203,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ba943121-f28d-11f1-be25-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/37e279d4-0e1b-404a-8f08-d8686cfea5ed.jpeg",
        "kind": "IN_GAME_ITEM",
@@ -217,6 +222,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "f1e340a8-f28d-11f1-b340-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/649ebe81-8a22-47ea-8b4e-1382afcde3c6.jpeg",
        "kind": "IN_GAME_ITEM",
@@ -235,6 +241,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "1c4b0c05-f28e-11f1-addf-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/6ecbd209-94a3-4d38-9a21-d8688218a34d.jpeg",
        "kind": "IN_GAME_ITEM",
@@ -253,6 +260,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "8cde990d-f28e-11f1-9e86-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/4ed9e68f-4ce9-415d-822f-6288d0c7ec94.jpeg",
        "kind": "IN_GAME_ITEM",
@@ -347,6 +355,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-MCS-051",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/1351a4ed-7363-4b81-8a69-24b16b4310e4.png",
        "kind": "IN_GAME_ITEM",
@@ -365,6 +374,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-MCS-052",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/cc8a132d-4595-4f71-9be1-0096ecb27e2a.png",
        "kind": "IN_GAME_ITEM",
@@ -383,6 +393,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-MCS-053",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/619b7377-c43c-410a-af7e-c9f547219c03.png",
        "kind": "IN_GAME_ITEM",
@@ -456,6 +467,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-Twitch-188",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/769d7f7b-14c9-40ee-8d44-2bd4969f47ef.png",
        "kind": "IN_GAME_ITEM",
@@ -474,6 +486,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "fa395b5e-cadd-47d9-989d-fe511aa3dbb1_CUSTOM_ID_M27-Twitch-189",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/d069f463-555b-4d01-876a-336f85942be8.png",
        "kind": "IN_GAME_ITEM",
@@ -547,6 +560,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "BADGE",
        "id": "b3cfa91c-eec1-11f1-9887-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/30bb5e71-cb26-4b8b-8dc6-ab0b5a9c46cc.png",
        "kind": "BADGE",
@@ -620,6 +634,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops30min",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/58789957-cbdd-4682-8008-50f525fc83f0.png",
        "kind": "IN_GAME_ITEM",
@@ -638,6 +653,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops1hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/ea346fb0-b084-418a-bf14-4a29b809df5d.png",
        "kind": "IN_GAME_ITEM",
@@ -656,6 +672,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops2hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/3631c393-c06a-4488-968d-c3aab8a9915c.png",
        "kind": "IN_GAME_ITEM",
@@ -674,6 +691,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops4hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/a1b01b73-fd8d-4907-8efa-224edb70a8bb.png",
        "kind": "IN_GAME_ITEM",
@@ -692,6 +710,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops6hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/66bf4738-e688-431b-ba2a-839a2d526d56.png",
        "kind": "IN_GAME_ITEM",
@@ -710,6 +729,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops8hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/d77118e1-ff59-4af9-9045-0b4f15c39917.png",
        "kind": "IN_GAME_ITEM",
@@ -728,6 +748,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "ec6bc01f-af8b-4751-aefe-f53814228bb4_CUSTOM_ID_S2Drops10hr",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/249f6906-f5c3-4a70-83d7-68e9ccdd156b.png",
        "kind": "IN_GAME_ITEM",
@@ -807,6 +828,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -825,6 +847,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -843,6 +866,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -861,6 +885,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -879,6 +904,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "497cb87c-1bd0-11f1-9b5d-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/ff039d2e-c867-4180-9949-41a1e7eb64ff.png",
        "kind": "IN_GAME_ITEM",
@@ -897,6 +923,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "497cb87c-1bd0-11f1-9b5d-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/ff039d2e-c867-4180-9949-41a1e7eb64ff.png",
        "kind": "IN_GAME_ITEM",
@@ -974,6 +1001,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -992,6 +1020,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -1010,6 +1039,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -1028,6 +1058,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "3b6728d8-1bd0-11f1-8cab-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/43746f49-2066-4c4b-a847-1c8d749b39dc.png",
        "kind": "IN_GAME_ITEM",
@@ -1046,6 +1077,7 @@
      "requiresDropIds": [],
      "rewards": [
       {
+       "distributionType": "DIRECT_ENTITLEMENT",
        "id": "497cb87c-1bd0-11f1-9b5d-0a58a9feac02",
        "imageUrl": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/ff039d2e-c867-4180-9949-41a1e7eb64ff.png",
        "kind": "IN_GAME_ITEM",
