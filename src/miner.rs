@@ -1762,9 +1762,9 @@ impl Miner {
             Command::Pause { seconds } => {
                 self.store.settings.paused = true;
                 self.store.settings.pause_ends = seconds.map_or(0, |s| now + s.clamp(MINUTE, LONGEST_BREAK));
-                self.store.save().map_err(plain)?;
                 self.current = None;
                 self.poll = Job::default();
+                self.store.save().map_err(plain)?;
                 self.store.note(now, Kind::Info, "Paused");
             }
             Command::Resume => self.resume(now)?,
@@ -1782,7 +1782,10 @@ impl Miner {
             }
             Command::Plan => return Ok(self.plan(now).to_string()),
             Command::Stats => return Ok(json!(self.store.stats).to_string()),
-            Command::Stop => self.store.save_stats(),
+            Command::Stop => {
+                self.store.save_stats();
+                self.store.save_again(i64::MIN);
+            }
             Command::Wish { list, name, on } => self.wish(now, list, &name, on)?,
             Command::Points { on } => {
                 self.store.settings.points = on;
@@ -2091,8 +2094,8 @@ impl Miner {
         let mut all = self.all.clone();
         let mut steps: Vec<Step> = Vec::new();
         let mut running = self.current.as_ref().map(|c| c.campaign.clone());
-        let mut at = now;
         let settings = &self.store.settings;
+        let mut at = if settings.paused { now.max(settings.pause_ends) } else { now };
         let names = if settings.mode == Mode::PriorityList { settings.games.len() } else { settings.never.len() };
         let long = |id: &String| 1 + id.len() / LONG_ID;
         let named = |d: &TimedDrop| long(&d.id) + d.after.iter().map(long).sum::<usize>();
@@ -2253,6 +2256,7 @@ impl Miner {
         let with = self.current.as_ref().filter(|c| c.for_points()).map(|c| &c.channel);
         let idle = (account.is_some() && current.is_none() && !settings.paused && resting.is_none())
             .then(|| json!({"text": self.why(now), "next": self.choose.due.min(self.look.due), "with": with}));
+        let pause_ends = Some(settings.pause_ends).filter(|ends| settings.paused && *ends > 0);
         let state = json!({
             "version": crate::web::version(),
             "seat": self.id,
@@ -2262,7 +2266,7 @@ impl Miner {
             "signed_out": self.signed_out,
             "offer": self.offer.as_ref().map(|a| &a.login),
             "paused": self.store.settings.paused,
-            "pause_ends": Some(self.store.settings.pause_ends).filter(|ends| self.store.settings.paused && *ends > 0),
+            "pause_ends": pause_ends.map(|ends| self.resting(ends).unwrap_or(ends)),
             "problem": self.problem(now),
             "idle": idle,
             "current": current,
@@ -2856,6 +2860,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_saves_what_a_full_disk_held_back() {
+        let mut t = Test::new(two_games(), &["Rust", "Tarkov"]).await;
+        t.run(5 * MINUTE).await;
+        let taken =
+            ["config/settings.json.tmp", "logs/activity.json.tmp", "logs/stats.json.tmp"].map(|n| t.dir.join(n));
+        taken.iter().for_each(|path| std::fs::create_dir_all(path).unwrap());
+        t.run(2 * HOUR).await;
+        taken.iter().for_each(|path| std::fs::remove_dir(path).unwrap());
+        t.say(Command::Stop).await.unwrap();
+        let saved = Store::open(&Vault::open(&t.dir, None), &t.dir).unwrap();
+        let claims = saved.activity.iter().filter(|e| e.kind == Kind::Claimed).count();
+        assert_eq!((claims, saved.settings.claimed.len()), (3, 3));
+    }
+
+    #[tokio::test]
+    async fn a_pause_on_a_full_disk_stops_watching() {
+        let mut t = Test::new(two_games(), &["Rust"]).await;
+        t.run(2 * MINUTE).await;
+        std::fs::create_dir_all(t.dir.join("config/settings.json.tmp")).unwrap();
+        assert!(t.say(Command::Pause { seconds: None }).await.is_err());
+        assert_eq!((&t.state()["paused"], t.miner.current.is_none()), (&json!(true), true));
+    }
+
+    #[tokio::test]
     async fn an_outage_is_not_told_as_nobody_streaming() {
         let mut t = Test::new(two_games(), &["Rust"]).await;
         t.run(MINUTE).await;
@@ -3357,6 +3385,18 @@ mod tests {
         let gap = plan["steps"][4]["from"].as_i64().unwrap() - plan["steps"][3]["to"].as_i64().unwrap();
         assert!(gap >= 23 * HOUR, "{gap}");
         assert_eq!(plan["missed"], json!([{"campaign": "short", "drops": ["c2"]}]));
+    }
+
+    #[tokio::test]
+    async fn the_plan_starts_when_the_pause_ends() {
+        let mut world = two_games();
+        world.campaign("short", "Chess", 3, &[("c1", 150)]);
+        world.channel("chess_one", "Chess");
+        let mut t = Test::new(world, &["Chess"]).await;
+        t.run(MINUTE).await;
+        t.say(Command::Pause { seconds: Some(2 * HOUR) }).await.unwrap();
+        let plan: Value = serde_json::from_str(&t.say(Command::Plan).await.unwrap()).unwrap();
+        assert_eq!((&plan["steps"], &plan["missed"]), (&json!([]), &json!([{"campaign": "short", "drops": ["c1"]}])));
     }
 
     #[tokio::test]
@@ -4528,7 +4568,9 @@ mod tests {
         let minute = START.rem_euclid(DAY) / 60;
         let rest = Rest { from: minute, to: (minute + 240) % 1440, days: (1..=7).collect(), zone: "UTC".into() };
         t.say(Command::Pause { seconds: Some(HOUR) }).await.unwrap();
+        let all = t.now - START.rem_euclid(60) + 240 * MINUTE;
         t.say(Command::Rest { rest: Some(rest) }).await.unwrap();
+        assert_eq!(t.state()["pause_ends"], json!(all));
         t.run(3 * HOUR).await;
         assert_eq!((t.watching().as_str(), t.state()["resting"].is_null()), ("nobody", false));
         t.run(HOUR + 10 * MINUTE).await;

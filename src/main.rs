@@ -1,4 +1,6 @@
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use dropster::account::data_dir;
 use dropster::crew::Crew;
@@ -6,6 +8,9 @@ use dropster::error::{Error, Result};
 use dropster::http::Http;
 use dropster::vault::Vault;
 use dropster::web::{SLOW, Web, listen, router, serve, version};
+use tokio::time::sleep;
+
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 60_000 });
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -28,7 +33,8 @@ async fn run(port: u16) -> Result<()> {
     let dir = data_dir();
     let password = std::env::var("PASSWORD").ok().filter(|p| !p.is_empty());
     let key = std::env::var_os("DATA_KEY").map(|k| k.to_string_lossy().into_owned());
-    let vault = Vault::open_for(&dir, key.as_deref(), password.is_some());
+    let owner = password.is_some();
+    let vault = Vault::open_for(&dir, key.as_deref(), owner);
     let crew = Crew::new(Http::new(), vault);
     let closed = crew.vault.closed.clone();
     let (router, mode) = router(Web { password, crew: crew.clone(), slow: SLOW })?;
@@ -47,7 +53,7 @@ async fn run(port: u16) -> Result<()> {
     for name in &crew.vault.taken {
         println!("{name} was readable and is now encrypted");
     }
-    if let Some(text) = closed {
+    if let Some(text) = &closed {
         println!("{text}, so nothing is mined and the page stays closed");
     } else {
         if mode == "none" {
@@ -60,9 +66,24 @@ async fn run(port: u16) -> Result<()> {
     let done = tokio::select! {
         done = serve(listener, router, SLOW) => done,
         () = stopped() => Ok(()),
+        () = writable(&dir, key.as_deref(), owner, closed.as_deref()) => {
+            return Err(Error::User("The data folder can be written again, so Dropster starts again".into()));
+        }
     };
     crew.stop().await;
     Ok(done?)
+}
+
+async fn writable(dir: &Path, key: Option<&str>, owner: bool, closed: Option<&str>) {
+    if !closed.is_some_and(|text| text.starts_with("data folder: ")) {
+        std::future::pending().await
+    }
+    loop {
+        sleep(LOOK).await;
+        if Vault::open_for(dir, key, owner).closed.is_none() {
+            return;
+        }
+    }
 }
 
 async fn health(port: u16) -> Result<()> {
@@ -90,6 +111,24 @@ async fn stopped() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn a_data_folder_that_works_again_ends_the_waiting() {
+        let dir = std::env::temp_dir().join(format!("dropster-writable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config"), b"a file and no folder").unwrap();
+        let closed = Vault::open_for(&dir, None, true).closed.clone();
+        let wait = Duration::from_millis(300);
+        assert!(closed.as_ref().is_some_and(|text| text.starts_with("data folder: ")), "{closed:?}");
+        assert!(timeout(wait, writable(&dir, None, true, closed.as_deref())).await.is_err());
+        std::fs::remove_file(dir.join("config")).unwrap();
+        assert!(timeout(wait, writable(&dir, None, true, closed.as_deref())).await.is_ok());
+        for other in [None, Some("DATA_KEY is not the key of the saved data")] {
+            assert!(timeout(wait, writable(&dir, None, true, other)).await.is_err(), "{other:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[tokio::test]
     async fn the_health_check_asks_its_own_port_over_plain_http() {

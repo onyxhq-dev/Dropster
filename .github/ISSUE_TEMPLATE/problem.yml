@@ -5,7 +5,7 @@ body:
     id: what
     attributes:
       label: What happens, and what did you expect?
-      description: Name the game and the drop if it is about one. A picture of the page helps.
+      description: Name the game and the drop if it is about one. A picture of the page helps, but cover reward codes and the address of the widget.
     validations:
       required: true
   - type: input

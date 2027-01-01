@@ -402,7 +402,8 @@ function hero() {
       S.idle && (canMine() || S.idle.with) && h('p', { class: 'lead' }, t('Looking again {}.', timed('in', S.idle.next)), S.idle.with && [' ', t('Until then Dropster watches {} for channel points.', S.idle.with)]),
       problem,
       h('div', { class: 'acts' }, h('a', { class: 'act', href: '/settings' }, !byList() ? t('Change the mode') : S.games.length ? t('Change your games') : t('Choose games')),
-        canMine() && button(t('Look now'), () => tell({ do: 'refresh' }), 'act low')),
+        canMine() && button(t('Look now'), () => tell({ do: 'refresh' }), 'act low'),
+        (canMine() || S.idle?.with) && button(t('Pause'), askPause, 'act low')),
     ];
   }
   return [
@@ -741,7 +742,7 @@ function askPause() {
 
 function untilMorning() {
   const at = new Date(now() * 1000);
-  if (at.getHours() >= 4) at.setDate(at.getDate() + 1);
+  if (at.getHours() >= 6) at.setDate(at.getDate() + 1);
   at.setHours(6, 0, 0, 0);
   return Math.round(at / 1000 - now());
 }
@@ -793,7 +794,7 @@ async function fetchList(command) {
 
 let planFor;
 async function loadPlan() {
-  const version = `${seat} ${S.mode} ${S.games} ${S.queue} ${S.current?.drop} ${S.current?.campaign} ${JSON.stringify(S.rest)} ${Math.floor(now() / 300)}`;
+  const version = `${seat} ${S.mode} ${S.games} ${S.queue} ${S.current?.drop} ${S.current?.campaign} ${JSON.stringify(S.rest)} ${S.pause_ends} ${Math.floor(now() / 300)}`;
   if (planFor === version) return;
   planFor = version;
   const list = await fetchList('plan');
@@ -1594,7 +1595,7 @@ function listen(longest) {
 async function start() {
   let hello;
   try {
-    hello = await (await fetch('/api/hello', { signal: AbortSignal.timeout(10000) })).json();
+    hello = await (await fetch('/api/hello', { signal: AbortSignal.timeout?.(10000) })).json();
     if (!words) await speak(lang).catch(() => speak('en'));
   } catch {
     connected(false);
@@ -1632,6 +1633,7 @@ async function start() {
   };
   source.onerror = () => {
     source.close();
+    source = null;
     connected(false);
     retry = setTimeout(start, 3000);
   };

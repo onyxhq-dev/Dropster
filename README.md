@@ -72,6 +72,7 @@ services:
 
 volumes:
   dropster:
+    name: dropster
 ```
 
 `TZ` is your time zone. Without it the days in the statistics and the weekly message follow UTC.
@@ -208,7 +209,7 @@ In Home Assistant the same address works as a `rest` sensor.
 
 ## Update
 
-On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay.
+On Unraid, open the Docker page, click Check for Updates and then apply the update. Elsewhere, run `docker pull ghcr.io/onyxhq-dev/dropster:latest`, remove the container and run it again with the same `-e PASSWORD=...` and `-e DATA_KEY=...` as before, if you had set them. Without `PASSWORD` everybody who can reach the page can use it, unless you added a password on the page. Without `DATA_KEY` encrypted data stays closed and nothing is mined. Login and games stay. With Docker Compose, run `docker compose pull && docker compose up -d` instead.
 
 The notifications on the page show when a new version is out, and on `nightly` when a new build is. For that Dropster asks GitHub for the last release or the last build about every 6 hours, and again after an hour if GitHub did not answer, only while the page is open somewhere. Nothing about you or your account is sent. On `nightly` the side bar says so, the number of the build is under Settings, General.
 
@@ -218,7 +219,7 @@ The notifications on the page show when a new version is out, and on `nightly` w
 - Click your name at the bottom of the side bar to add more accounts, to change between them or to sign out. On a phone this is under Settings, Accounts. Every account mines at the same time, with its own games and mode.
 - For an icon on your phone, open the page there and choose Add to Home Screen in the menu of the browser. Chrome calls it Install and create shortcut. On an iPhone it is under Share.
 - Twitch counts one channel at a time per account. If it counts several campaigns on that channel, the page shows them all.
-- While you watch Twitch yourself, pause it under Settings, Mining.
+- While you watch Twitch yourself, pause it on the Mining page: for 2 hours, until 6 in the morning or until you resume.
 - The page speaks English, German, French and Spanish. It starts in the language of your browser, change it under Settings, General.
 - Everything is saved in the data folder, sorted like this. Older files are sorted at the first start.
 

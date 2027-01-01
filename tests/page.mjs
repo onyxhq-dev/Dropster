@@ -97,4 +97,23 @@ assert.equal(linkOf(true)(camp(null, true, false)), 'linked');
 assert.equal(linkOf(true)(camp(false, true, false)), 'not');
 assert.equal(linkOf(false)(camp(null, true, false)), 'unknown');
 assert(!code.split('\n').some(line => line.includes("data: { key: 'token' }") && line.includes('password')), 'browsers save the Kick login as a password');
+
+const at = (...time) => new Date(2027, 0, 5, ...time) / 1000;
+const morning = now => new Function('now', `${piece('function untilMorning')}\nreturn untilMorning();`)(() => now);
+for (const [time, hours] of [[[0, 30], 5.5], [[3, 59], 2 + 1 / 60], [[4, 30], 1.5], [[5, 59], 1 / 60], [[6, 0], 24], [[23, 0], 7]]) {
+  assert.equal(morning(at(...time)), Math.round(hours * 3600), String(time));
+}
+function buttons(S, mine) {
+  const names = [];
+  const same = text => text;
+  const world = { S, t: same, said: same, here: same, h: () => null, button: name => names.push(name), $: () => ({ classList: { toggle() {} } }),
+    currentDrop: () => null, artwork: () => '', timed: () => '', byList: () => true, canMine: () => mine, askPause() {}, tell() {} };
+  new Function(...Object.keys(world), `${piece('function hero')}\nreturn hero();`)(...Object.values(world));
+  return names;
+}
+const idle = { text: 'Nobody is streaming Rust with drops right now', next: 1 };
+assert.deepEqual(buttons({ account: {}, idle, games: ['Rust'] }, true), ['Look now', 'Pause']);
+assert.deepEqual(buttons({ account: {}, idle: { ...idle, with: 'ann' }, games: [] }, false), ['Pause']);
+assert.deepEqual(buttons({ account: {}, idle, games: [] }, false), []);
+assert(!code.includes('AbortSignal.timeout('), 'Safari 15 has no AbortSignal.timeout, the page would stay blank');
 console.log('page ok');

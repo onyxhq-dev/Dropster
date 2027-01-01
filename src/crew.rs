@@ -20,7 +20,7 @@ use crate::vault::{ACCOUNTS, Vault};
 
 pub const FIRST: u32 = 1;
 const MOST: usize = 10;
-const GOODBYE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
+const GOODBYE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 8 });
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Person {
