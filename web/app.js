@@ -1594,8 +1594,10 @@ function listen(longest) {
 
 async function start() {
   let hello;
+  const late = new AbortController();
+  setTimeout(() => late.abort(), 10000);
   try {
-    hello = await (await fetch('/api/hello', { signal: AbortSignal.timeout?.(10000) })).json();
+    hello = await (await fetch('/api/hello', { signal: late.signal })).json();
     if (!words) await speak(lang).catch(() => speak('en'));
   } catch {
     connected(false);

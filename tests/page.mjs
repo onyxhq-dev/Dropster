@@ -115,5 +115,10 @@ const idle = { text: 'Nobody is streaming Rust with drops right now', next: 1 };
 assert.deepEqual(buttons({ account: {}, idle, games: ['Rust'] }, true), ['Look now', 'Pause']);
 assert.deepEqual(buttons({ account: {}, idle: { ...idle, with: 'ann' }, games: [] }, false), ['Pause']);
 assert.deepEqual(buttons({ account: {}, idle, games: [] }, false), []);
-assert(!code.includes('AbortSignal.timeout('), 'Safari 15 has no AbortSignal.timeout, the page would stay blank');
+const lost = [];
+const silent = { retry: 0, lang: 'en', words: {}, AbortSignal: {}, connected: yes => lost.push(yes), setTimeout: (run, ms) => ms === 10000 && queueMicrotask(run),
+  fetch: (url, { signal }) => new Promise((ok, no) => signal?.addEventListener('abort', no)) };
+const tried = new Function(...Object.keys(silent), `${piece('async function start')}\nreturn start();`)(...Object.values(silent));
+await Promise.race([tried, new Promise(done => setTimeout(done, 500))]);
+assert.deepEqual(lost, [false], 'a server that never answers is not noticed in a browser without AbortSignal.timeout');
 console.log('page ok');
