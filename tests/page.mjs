@@ -115,10 +115,10 @@ const idle = { text: 'Nobody is streaming Rust with drops right now', next: 1 };
 assert.deepEqual(buttons({ account: {}, idle, games: ['Rust'] }, true), ['Look now', 'Pause']);
 assert.deepEqual(buttons({ account: {}, idle: { ...idle, with: 'ann' }, games: [] }, false), ['Pause']);
 assert.deepEqual(buttons({ account: {}, idle, games: [] }, false), []);
-const lost = [];
-const silent = { retry: 0, lang: 'en', words: {}, AbortSignal: {}, connected: yes => lost.push(yes), setTimeout: (run, ms) => ms === 10000 && queueMicrotask(run),
-  fetch: (url, { signal }) => new Promise((ok, no) => signal?.addEventListener('abort', no)) };
+const steps = [];
+const silent = { retry: 0, lang: 'en', words: {}, AbortSignal: {}, connected: yes => steps.push(yes), setTimeout: (run, ms) => ms === 10000 && queueMicrotask(run),
+  fetch: (url, { signal }) => new Promise((ok, no) => (steps.push(url), signal?.addEventListener('abort', no))) };
 const tried = new Function(...Object.keys(silent), `${piece('async function start')}\nreturn start();`)(...Object.values(silent));
 await Promise.race([tried, new Promise(done => setTimeout(done, 500))]);
-assert.deepEqual(lost, [false], 'a server that never answers is not noticed in a browser without AbortSignal.timeout');
+assert.deepEqual(steps, ['/api/hello', false], 'a server that never answers is not noticed in a browser without AbortSignal.timeout');
 console.log('page ok');
