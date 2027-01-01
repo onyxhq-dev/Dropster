@@ -4,30 +4,34 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+Please update. Older versions no longer find new campaigns on Twitch, because the campaign list service changed its list on December 30.
+
 ### Added
 
 - Pause is on the Mining page now, for 2 hours, until 6 in the morning or until you resume.
-- A drop that still waits for a linked account is told a second time on its last day.
-- The appearance can follow the light or dark setting of your device.
+- When a drop still waits for a linked account on its last day, a second message reminds you.
+- The appearance can follow the light or dark setting of your device, under Settings, General.
 
 ### Changed
 
 - On a phone the options of a campaign are next to its name, so more campaigns fit on the screen.
 - The browser keeps the files of the page and only loads them again after an update.
 - An open page needs less of the processor, the drop in the browser tab moves in fewer steps.
+- Going back to 0.1.3 keeps your settings, but it finds no new campaigns on Twitch. Click Resume first if a pause is running, 0.1.3 does not know when it ends.
 
 ### Fixed
 
-- New campaigns show up again. The campaign list service changed its list on December 30, and Dropster could not read it any more and said that the service does not answer.
+- New campaigns on Twitch show up again. Dropster could not read the changed list any more and said that the service does not answer.
 - The page notices within a minute when the connection to Dropster is dead, for example after the phone was asleep. Before, the countdown just went on.
 - The weekly message comes later in the week when Dropster was off on Monday. Before, it was left out.
-- When the disk is full, the Mining page says so, and a claimed drop is still in the activity and the statistics.
-- When Twitch does not answer, the Mining page says so. Before, it said that nobody streams the game.
+- When the disk is full, the Mining page says so, and a claimed drop is still in the activity and the statistics. What could not be saved is saved within minutes after there is space again.
+- When Twitch or Kick does not answer, the Mining page says so. Before, it said that nobody streams the game.
 - Messages that wait for their service are sent after a restart too.
-- A message that the service refuses no longer takes the other waiting ones with it.
+- When the service refuses one message, for example because it is too long, the other waiting ones are still sent.
 - The statistics no longer lose the last minutes when Dropster stops or is updated.
 - When Dropster cannot write to its data folder, the page opens and says what to do, and the container starts again once the folder works. Before, the container started again and again without a page.
 - A setting that Dropster does not know no longer empties all others. That matters when you go back from a newer version.
+- The log says so when `PORT` is not a number.
 
 ## 0.1.3
 

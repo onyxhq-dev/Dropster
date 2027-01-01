@@ -99,7 +99,7 @@ Dropster needs no password, so everybody who can reach the page can use it. To c
 |---|---|
 | `ghcr.io/onyxhq-dev/dropster:latest` | The last release. Take this one. |
 | `ghcr.io/onyxhq-dev/dropster:nightly` | The newest state, built after every change. Can have bugs. |
-| `ghcr.io/onyxhq-dev/dropster:0.1.3` | One release that never changes. |
+| `ghcr.io/onyxhq-dev/dropster:0.1.4` | One release that never changes. |
 
 The same packages are on [Docker Hub](https://hub.docker.com/r/onyxhq/dropster) as `onyxhq/dropster`.
 
@@ -176,7 +176,7 @@ The lists for Twitch come from [twitch-drops-api](https://github.com/SunkwiBOT/t
 - Mining, Show the plan: what gets mined when, and which drops won't finish in time.
 - Activity, Statistics: drops, hours and channel points per week. The bonus chests of the watched channel are opened by themselves. Days follow the time zone of the container, set `TZ` if they are off.
 - Activity, Codes: rewards that are codes, with their game and a button that copies the code and opens the website where you redeem it.
-- Settings, General: accent color, and a backup of games and settings as one file.
+- Settings, General: dark, light or like the device, an accent color, and a backup of games and settings as one file.
 
 ## Messages
 
@@ -187,7 +187,7 @@ Under Settings, Messages you enter one address:
 - **Telegram**: `https://api.telegram.org/botTOKEN/sendMessage?chat_id=NUMBER`. Write to [@BotFather](https://t.me/BotFather) to make a bot, it gives you the token. Then send your bot a message, open `https://api.telegram.org/botTOKEN/getUpdates` in the browser and take the number after `"chat":{"id":`.
 - **Gotify**: `https://your-server/message?token=TOKEN`. Make an app on the page of your Gotify server, it gives you the token.
 
-Send a test shows whether it works. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login, a drop that does not count, a drop that won't finish in time and a summary every Monday from 9 o'clock in the time zone of the container. The address is not part of a backup, and a restore does not change it.
+Send a test shows whether it works. You choose what is sent: a claimed drop, a drop that waits for a linked account, a new campaign of a favorite game, an ended login, a drop that does not count, a drop that won't finish in time and a summary every Monday from 9 o'clock in the time zone of the container. The one about a linked account comes again on the last day, and if Dropster was off on Monday, the summary comes later in the week. The address is not part of a backup, and a restore does not change it.
 
 ## Widget
 
@@ -230,6 +230,8 @@ The notifications on the page show when a new version is out, and on `nightly` w
   accounts/   one folder for each further account, with the same folders inside
   ```
 
+- Versions before 0.1.4 no longer find new campaigns on Twitch, so go back only for a short time.
+- Before going back to 0.1.3, click Resume in every paused account. 0.1.3 does not know when a pause ends and stays paused. Everything else is kept.
 - Before going back to 0.1.2, untick Drop does not count, Drop won't finish in time and Summary every Monday under Settings, Messages, in every account. 0.1.2 does not know them and starts with empty settings otherwise. The old ones are then in `config/settings.json.broken`. To get them back, stop Dropster, rename that file to `settings.json` and start 0.1.3 or newer.
 - Going back to 0.1.1 or older starts empty, because it does not know the folders. To go back, stop Dropster and move the files out of `config` and `logs` one folder up, also inside every folder in `accounts`. 0.1.1 also needs `PASSWORD`. Files that an older version wrote after the sorting are not used. The log names them, delete them when everything runs.
 - To build the image yourself: `docker build -t dropster .` in this folder.
