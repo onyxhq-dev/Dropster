@@ -4,6 +4,8 @@ What is new in every release of Dropster. `nightly` already has everything under
 
 ## Unreleased
 
+## 0.1.4
+
 Please update. Older versions no longer find new campaigns on Twitch, because the campaign list service changed its list on December 30.
 
 ### Added
